@@ -9,7 +9,41 @@ from simulation.engine.passenger_flow import PassengerFlowSimulator
 
 class StateView(APIView):
     def get(self, request):
-        return Response(LiveStateEngine.get_current_state())
+        state = LiveStateEngine.get_current_state()
+        if not state.get("stops") or not state.get("vehicles"):
+            from core.models import Vehicle, Stop
+            if Stop.objects.count() == 0:
+                from core.management.commands.seed_real_bhubaneswar import Command as SeedCommand
+                seeder = SeedCommand()
+                seeder.handle(fallback_only=True, skip_osrm=True)
+            
+            # Pre-warm stops and vehicles into LiveState
+            for stop in Stop.objects.all():
+                LiveStateEngine.update_stop_state(str(stop.id), {
+                    "id": stop.id,
+                    "name": stop.name,
+                    "lat": stop.lat,
+                    "lon": stop.lon,
+                    "capacity": stop.capacity,
+                    "queue_count": 0,
+                    "timestamp": datetime.now().isoformat()
+                })
+            for v in Vehicle.objects.all():
+                from data.telemetry_pipeline import process_vehicle_telemetry
+                sim_v_id = v.identifier if v.identifier.startswith("SIM-") else f"SIM-{v.identifier}"
+                process_vehicle_telemetry({
+                    "vehicle_id": sim_v_id,
+                    "lat": v.lat,
+                    "lon": v.lon,
+                    "speed_kmh": 32.0,
+                    "occupancy": v.occupancy,
+                    "accessible_occupancy": 0,
+                    "status": "ACTIVE",
+                    "route_id": v.route_id,
+                    "timestamp": datetime.now().isoformat()
+                })
+            state = LiveStateEngine.get_current_state()
+        return Response(state)
 
 class VehiclesView(APIView):
     def get(self, request, vehicle_id=None):

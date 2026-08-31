@@ -26,4 +26,7 @@ python manage.py collectstatic --noinput
 echo "=== 5. Setting up Database Cache Table ==="
 python manage.py createcachetable || true
 
+echo "=== 6. Seeding Bhubaneswar Transit Network ==="
+python manage.py seed_real_bhubaneswar --fallback-only --skip-osrm || true
+
 echo "=== Build Completed Successfully! ==="

@@ -58,10 +58,15 @@ class BusListForNavigatorView(APIView):
     route, current stop, and estimated next stop for the Smart Route Navigator.
     """
     def get(self, request):
+        vehicles_db = list(Vehicle.objects.select_related('route').all())
+        if len(vehicles_db) == 0:
+            from core.management.commands.seed_real_bhubaneswar import Command as SeedCommand
+            seeder = SeedCommand()
+            seeder.handle(fallback_only=True, skip_osrm=True)
+            vehicles_db = list(Vehicle.objects.select_related('route').all())
+
         live_state = LiveStateEngine.get_current_state()
         live_vehicles = live_state.get("vehicles", {})
-        
-        vehicles_db = list(Vehicle.objects.select_related('route').all())
         stops_db = list(Stop.objects.all())
         stops_by_id = {s.id: s for s in stops_db}
         
