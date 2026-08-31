@@ -158,9 +158,30 @@ class Command(BaseCommand):
                         target_stop.lat, target_stop.lon
                     )
 
-                # Estimate travel time (assume avg 25 km/h in city)
-                avg_speed_ms = 25 / 3.6  # ~6.94 m/s
-                travel_time = distance / avg_speed_ms
+                # Differentiate corridor speed profiles based on road type / city zone
+                src_n = source_stop.name.lower()
+                tgt_n = target_stop.name.lower()
+                
+                if any(k in src_n or k in tgt_n for k in ['nh', 'khandagiri', 'baramunda', 'rasulgarh', 'omp', 'aiims', 'puri', 'cuttack']):
+                    # Highway / Major Arterial Bypass: High free flow, fast transit
+                    ff_kmh = 50.0 + (abs(hash(source_stop.name)) % 6)
+                    cur_kmh = 40.0 + (abs(hash(target_stop.name)) % 6)
+                elif any(k in src_n or k in tgt_n for k in ['station', 'master canteen', 'rajmahal', 'ashok', 'bapuji', 'kalpana', 'market']):
+                    # Dense City Core / Market Hub: Low free flow, heavy traffic congestion
+                    ff_kmh = 28.0
+                    cur_kmh = 11.5 + (abs(hash(source_stop.name)) % 4)
+                elif any(k in src_n or k in tgt_n for k in ['patia', 'infocity', 'kiit', 'nandankanan', 'kalinga', 'jaydev', 'acharya']):
+                    # IT & Suburban Arterials: Moderate to brisk flow
+                    ff_kmh = 42.0
+                    cur_kmh = 28.0 + (abs(hash(target_stop.name)) % 5)
+                else:
+                    # General Urban Corridors
+                    ff_kmh = 32.0
+                    cur_kmh = 20.0 + (abs(hash(source_stop.name)) % 5)
+
+                cur_speed_ms = round(cur_kmh / 3.6, 2)
+                ff_speed_ms = round(ff_kmh / 3.6, 2)
+                travel_time = distance / max(0.5, cur_speed_ms)
 
                 # Create forward edge (or reuse existing one between shared stops)
                 edge_fwd, created = Edge.objects.get_or_create(
@@ -171,13 +192,14 @@ class Command(BaseCommand):
                         'distance': round(distance, 1),
                         'baseline_travel_time': round(travel_time, 1),
                         'baseline_cost': round(travel_time, 1),
-                        'current_traffic_speed': avg_speed_ms,
-                        'free_flow_speed': avg_speed_ms * 1.2,
+                        'current_traffic_speed': cur_speed_ms,
+                        'free_flow_speed': ff_speed_ms,
                         'data_source': 'ESTIMATED',
                         'is_accessible': source_stop.is_accessible and target_stop.is_accessible,
                         'metadata': {
                             'route_ref': ref,
                             'osm_source': source,
+                            'corridor_type': 'HIGHWAY' if ff_kmh >= 48 else 'CORE' if cur_kmh < 18 else 'ARTERIAL',
                         }
                     }
                 )
@@ -199,13 +221,14 @@ class Command(BaseCommand):
                         'distance': round(distance, 1),
                         'baseline_travel_time': round(travel_time, 1),
                         'baseline_cost': round(travel_time, 1),
-                        'current_traffic_speed': avg_speed_ms,
-                        'free_flow_speed': avg_speed_ms * 1.2,
+                        'current_traffic_speed': cur_speed_ms,
+                        'free_flow_speed': ff_speed_ms,
                         'data_source': 'ESTIMATED',
                         'is_accessible': source_stop.is_accessible and target_stop.is_accessible,
                         'metadata': {
                             'route_ref': ref,
                             'osm_source': source,
+                            'corridor_type': 'HIGHWAY' if ff_kmh >= 48 else 'CORE' if cur_kmh < 18 else 'ARTERIAL',
                         }
                     }
                 )

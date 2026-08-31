@@ -359,13 +359,25 @@ class FindClearRouteView(APIView):
                 # Omit completely or apply massive penalty to ensure bypass
                 continue
                 
-            weight = base_travel_time * congestion_penalty
+            # Differentiated mathematical objective weights
             if priority == "SHORTEST":
+                # Pure physical distance (meters) - ignores congestion and speeds
                 weight = edge.distance
+            elif priority == "FASTEST":
+                # Dynamic travel time in seconds with congestion delay
+                travel_time_sec = edge.distance / max(0.5, traffic_speed)
+                speed_advantage_ratio = free_flow / max(0.5, traffic_speed)
+                weight = travel_time_sec * (1.0 + (speed_advantage_ratio - 1.0) * 1.5)
             elif priority == "LEAST_CONGESTED":
-                weight = (1.0 / max(0.1, congestion_ratio)) * edge.distance
-            elif priority == "ACCESSIBLE" and not edge.is_accessible:
-                weight = weight * 5.0
+                # Heavy non-linear penalty for congestion bottlenecks
+                congestion_penalty_factor = (free_flow / max(0.5, traffic_speed)) ** 3.5
+                weight = edge.distance * congestion_penalty_factor
+            elif priority == "ACCESSIBLE":
+                is_fully_acc = edge.is_accessible and edge.source.is_accessible and edge.target.is_accessible
+                acc_multiplier = 1.0 if is_fully_acc else 25.0
+                weight = (edge.distance / max(0.5, traffic_speed)) * acc_multiplier
+            else:
+                weight = base_travel_time * congestion_penalty
                 
             G_clear.add_edge(
                 edge.source.id, edge.target.id,
@@ -454,6 +466,19 @@ class FindClearRouteView(APIView):
                 "hurdles_bypassed_count": len(hurdles_bypassed),
                 "hurdles_bypassed_list": hurdles_bypassed,
                 "active_network_hurdles": active_hurdles_list
+            },
+            "strategy": {
+                "priority": priority,
+                "name": "⚡ Fastest Route" if priority == "FASTEST" else "📏 Shortest Distance" if priority == "SHORTEST" else "🟢 Least Congested Corridor" if priority == "LEAST_CONGESTED" else "♿ Accessible Route",
+                "description": (
+                    f"Optimized for minimum travel time ({round(optimal_time / 60.0, 1)} min) utilizing higher-speed arterial corridors."
+                    if priority == "FASTEST"
+                    else f"Optimized for minimum physical distance ({round(optimal_route_data['total_distance_m'] / 1000.0, 2)} km) via direct road segments."
+                    if priority == "SHORTEST"
+                    else f"Optimized for smooth traffic flow ({optimal_route_data['overall_congestion']}) avoiding choke points and high-density stops."
+                    if priority == "LEAST_CONGESTED"
+                    else "Optimized with step-free wheelchair accessible boarding stops."
+                )
             },
             "metrics": {
                 "total_distance_km": round(optimal_route_data["total_distance_m"] / 1000.0, 2),

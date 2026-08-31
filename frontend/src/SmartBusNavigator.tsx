@@ -346,7 +346,7 @@ export default function SmartBusNavigator({
         current_stop_id: curId,
         target_stop_id: tgtId,
         avoid_road_blocks: avoidBlocks,
-        avoid_congestion: avoidCongestion,
+        avoid_congestion: avoidCong,
         priority: prio
       })
     })
@@ -929,13 +929,27 @@ export default function SmartBusNavigator({
                   <div className="pt-1">
                     <label className="text-[10px] text-zinc-400 block mb-1">Routing Strategy:</label>
                     <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono">
-                      {['FASTEST', 'SHORTEST', 'LEAST_CONGESTED'].map((p) => (
+                      {[
+                        { id: 'FASTEST', label: '⚡ FASTEST', desc: 'Min time via arterials' },
+                        { id: 'SHORTEST', label: '📏 SHORTEST', desc: 'Min physical distance' },
+                        { id: 'LEAST_CONGESTED', label: '🟢 LEAST CONGESTED', desc: 'Avoids traffic choke points' },
+                      ].map((item) => (
                         <button
-                          key={p}
-                          onClick={() => setPriority(p)}
-                          className={`p-1.5 rounded border transition-all ${priority === p ? 'bg-cyan-950 text-cyan-300 border-cyan-500 font-bold' : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:bg-zinc-800'}`}
+                          key={item.id}
+                          onClick={() => {
+                            setPriority(item.id);
+                            if (currentStopId && targetStopId) {
+                              computeClearRoute(undefined, undefined, undefined, undefined, undefined, item.id);
+                            }
+                          }}
+                          title={item.desc}
+                          className={`p-1.5 rounded-lg border transition-all cursor-pointer text-center ${
+                            priority === item.id
+                              ? 'bg-gradient-to-r from-cyan-950 to-blue-950 text-cyan-300 border-cyan-400 font-bold shadow-md shadow-cyan-900/30'
+                              : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:bg-zinc-800 hover:text-zinc-200'
+                          }`}
                         >
-                          {p.replace('_', ' ')}
+                          {item.label}
                         </button>
                       ))}
                     </div>
@@ -972,6 +986,23 @@ export default function SmartBusNavigator({
               {/* Section 3: Computed Clear Route & Driver Guidance */}
               {routeResult && (
                 <div className="p-5 space-y-4 flex-1">
+                  {/* Strategy Badge Banner */}
+                  {routeResult.strategy && (
+                    <div className="bg-gradient-to-r from-cyan-950/70 via-blue-950/70 to-zinc-900/80 border border-cyan-500/40 rounded-2xl p-3.5 shadow-lg flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-xs font-bold text-cyan-300 flex items-center gap-1.5 font-mono">
+                          <span>{routeResult.strategy.name}</span>
+                        </div>
+                        <div className="text-[11px] text-zinc-300 mt-0.5">
+                          {routeResult.strategy.description}
+                        </div>
+                      </div>
+                      <span className="text-[10px] px-2.5 py-1 rounded-full font-mono font-extrabold bg-cyan-500/20 text-cyan-300 border border-cyan-400/50 whitespace-nowrap">
+                        {routeResult.strategy.priority}
+                      </span>
+                    </div>
+                  )}
+
                   {/* Hurdle Clearance Status Banner */}
                   <div className={`p-4 rounded-2xl border ${routeResult.hurdle_clearance?.hurdles_bypassed_count > 0 ? 'bg-gradient-to-r from-emerald-950/80 to-cyan-950/80 border-emerald-500/60 shadow-emerald-900/30' : 'bg-gradient-to-r from-blue-950/80 to-cyan-950/80 border-cyan-500/60'} shadow-lg`}>
                     <div className="flex items-center gap-3">
