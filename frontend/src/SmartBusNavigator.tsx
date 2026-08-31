@@ -135,9 +135,16 @@ interface SmartBusNavigatorProps {
   onEnterLanding?: () => void;
   onEnterPredictions?: () => void;
   onEnterRerouting?: () => void;
+  onEnterLogin?: () => void;
 }
 
-export default function SmartBusNavigator({ onEnterCommandCenter, onEnterLanding, onEnterPredictions, onEnterRerouting }: SmartBusNavigatorProps) {
+export default function SmartBusNavigator({
+  onEnterCommandCenter,
+  onEnterLanding,
+  onEnterPredictions,
+  onEnterRerouting,
+  onEnterLogin,
+}: SmartBusNavigatorProps) {
   // ---- Tab State ----
   const [activeTab, setActiveTab] = useState<'ROUTE_PLANNER' | 'BUS_TRACKER'>('ROUTE_PLANNER');
 

@@ -9,6 +9,7 @@ import ReroutingDashboard from './ReroutingDashboard';
 import InterventionSimulator from './InterventionSimulator';
 import EmergencySOS from './EmergencySOS';
 import UserNavProfile from './UserNavProfile';
+import LoginPage from './LoginPage';
 
 const MAP_STYLE = "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json";
 
@@ -45,8 +46,8 @@ function App() {
   const [version, setVersion] = useState<number>(0);
   const [twinStatus, setTwinStatus] = useState<any>(null);
 
-  // Navigation Page: 'LANDING', 'NAVIGATOR', 'COMMAND_CENTER', 'PREDICTIONS', 'REROUTING', or 'INTERVENTIONS'
-  const [currentPage, setCurrentPage] = useState<'LANDING' | 'NAVIGATOR' | 'COMMAND_CENTER' | 'PREDICTIONS' | 'REROUTING' | 'INTERVENTIONS'>('LANDING');
+  // Navigation Page: 'LANDING', 'NAVIGATOR', 'COMMAND_CENTER', 'PREDICTIONS', 'REROUTING', 'INTERVENTIONS', or 'LOGIN'
+  const [currentPage, setCurrentPage] = useState<'LANDING' | 'NAVIGATOR' | 'COMMAND_CENTER' | 'PREDICTIONS' | 'REROUTING' | 'INTERVENTIONS' | 'LOGIN'>('LANDING');
 
   // System Health
   const [health, setHealth] = useState<any>({ backend: 'OFFLINE', database: 'OFFLINE' });
@@ -411,6 +412,15 @@ function App() {
         onEnterPredictions={() => setCurrentPage('PREDICTIONS')}
         onEnterRerouting={() => setCurrentPage('REROUTING')}
         onEnterInterventions={() => setCurrentPage('INTERVENTIONS')}
+        onEnterLogin={() => setCurrentPage('LOGIN')}
+      />
+    );
+  }
+
+  if (currentPage === 'LOGIN') {
+    return (
+      <LoginPage
+        onNavigate={(page) => setCurrentPage(page as any)}
       />
     );
   }
@@ -446,6 +456,7 @@ function App() {
         onEnterLanding={() => setCurrentPage('LANDING')}
         onEnterPredictions={() => setCurrentPage('PREDICTIONS')}
         onEnterRerouting={() => setCurrentPage('REROUTING')}
+        onEnterLogin={() => setCurrentPage('LOGIN')}
       />
     );
   }

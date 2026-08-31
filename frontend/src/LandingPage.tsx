@@ -6,9 +6,17 @@ interface LandingPageProps {
   onEnterPredictions: () => void;
   onEnterRerouting: () => void;
   onEnterInterventions?: () => void;
+  onEnterLogin?: () => void;
 }
 
-export default function LandingPage({ onEnterNavigator, onEnterCommandCenter, onEnterPredictions, onEnterRerouting, onEnterInterventions }: LandingPageProps) {
+export default function LandingPage({
+  onEnterNavigator,
+  onEnterCommandCenter,
+  onEnterPredictions,
+  onEnterRerouting,
+  onEnterInterventions,
+  onEnterLogin,
+}: LandingPageProps) {
   return (
     <div className="landing-page bg-background text-on-surface antialiased font-body-md selection:bg-surface-tint/30 selection:text-surface-tint relative min-h-screen">
       {/* Noise Overlay */}
@@ -43,7 +51,16 @@ export default function LandingPage({ onEnterNavigator, onEnterCommandCenter, on
             <button onClick={onEnterCommandCenter} className="font-label-sm text-on-surface-variant hover:text-white transition-colors tracking-wide bg-transparent border-none cursor-pointer">Analytics</button>
           </div>
         </div>
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3">
+          {onEnterLogin && (
+            <button
+              onClick={onEnterLogin}
+              className="font-label-sm text-cyan-400 hover:text-cyan-300 transition-colors uppercase tracking-wider bg-zinc-900/80 hover:bg-zinc-800 border border-cyan-500/30 px-3 py-1.5 rounded-lg cursor-pointer flex items-center gap-1.5 text-xs font-semibold"
+            >
+              <span>🔑</span>
+              <span>Log In / Sign Up</span>
+            </button>
+          )}
           <UserNavProfile />
           <button
             onClick={onEnterCommandCenter}
