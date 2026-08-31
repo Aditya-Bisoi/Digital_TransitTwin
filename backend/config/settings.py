@@ -68,10 +68,21 @@ TEMPLATES = [
 WSGI_APPLICATION = "config.wsgi.application"
 ASGI_APPLICATION = "config.asgi.application"
 
-DATABASES = {
-    "default": env.db("POSTGRES_URL", default=f"sqlite:///{BASE_DIR}/db.sqlite3")
-}
-if "sqlite" in DATABASES["default"]["ENGINE"]:
+postgres_url = os.environ.get("POSTGRES_URL") or os.environ.get("DATABASE_URL")
+if postgres_url and postgres_url.strip():
+    DATABASES = {
+        "default": env.db_url_config(postgres_url.strip())
+    }
+else:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": BASE_DIR / "db.sqlite3",
+            "OPTIONS": {"timeout": 30},
+        }
+    }
+
+if "sqlite" in DATABASES["default"].get("ENGINE", ""):
     DATABASES["default"].setdefault("OPTIONS", {})["timeout"] = 30
     from django.db.backends.signals import connection_created
     def set_sqlite_pragma(sender, connection, **kwargs):
