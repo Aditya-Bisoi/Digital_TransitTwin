@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import UserNavProfile from './UserNavProfile';
 
 interface PredictionsDashboardProps {
   onNavigate: (page: 'LANDING' | 'NAVIGATOR' | 'COMMAND_CENTER' | 'PREDICTIONS' | 'REROUTING' | 'INTERVENTIONS') => void;
@@ -275,13 +276,8 @@ export default function PredictionsDashboard({ onNavigate }: PredictionsDashboar
             <span className={`w-2 h-2 rounded-full ${liveMode ? 'bg-secondary animate-pulse' : 'bg-zinc-500'}`}></span>
             Live Mode
           </button>
-          <div className="flex items-center gap-3 text-on-surface-variant">
-            <button className="hover:text-primary transition-colors cursor-pointer bg-transparent border-none p-1">
-              <span className="material-symbols-outlined text-xl">notifications</span>
-            </button>
-            <button className="hover:text-primary transition-colors cursor-pointer bg-transparent border-none p-1">
-              <span className="material-symbols-outlined text-xl">account_circle</span>
-            </button>
+          <div className="flex items-center gap-3">
+            <UserNavProfile />
           </div>
         </div>
       </header>

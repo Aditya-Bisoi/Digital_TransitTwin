@@ -8,6 +8,7 @@ import PredictionsDashboard from './PredictionsDashboard';
 import ReroutingDashboard from './ReroutingDashboard';
 import InterventionSimulator from './InterventionSimulator';
 import EmergencySOS from './EmergencySOS';
+import UserNavProfile from './UserNavProfile';
 
 const MAP_STYLE = "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json";
 
@@ -524,6 +525,7 @@ function App() {
           <button onClick={triggerDemoReset} disabled={isProcessing} className="bg-zinc-800 hover:bg-zinc-700 text-zinc-300 px-3 py-1 rounded border border-zinc-700 transition-colors">
             RESET DEMO
           </button>
+          <UserNavProfile />
         </div>
       </header>
 

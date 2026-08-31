@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import Map, { Source, Layer, Marker } from 'react-map-gl/maplibre';
 import EmergencySOS from './EmergencySOS';
+import UserNavProfile from './UserNavProfile';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { 
   Bus, 
@@ -656,6 +657,8 @@ export default function SmartBusNavigator({ onEnterCommandCenter, onEnterLanding
             <span>Command Center</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
+
+          <UserNavProfile />
         </div>
       </header>
 

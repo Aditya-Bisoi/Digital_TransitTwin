@@ -15,6 +15,7 @@ from config.frontend_views import FrontendAppView
 
 from core.api_navigation_views import BusListForNavigatorView, FindClearRouteView
 from core.api_bus_availability_views import BusAvailabilityView
+from core.api_auth_views import GoogleAuthView, EmailLoginView, EmailSignupView, CurrentUserView
 from optimization.api_rerouting_views import ReroutingScenariosView, ReroutingCalculateView
 
 # New Digital Twin expansion views
@@ -75,6 +76,12 @@ urlpatterns = [
     path("api/v1/schedules/compare/", ScheduleCompareView.as_view()),
     # Scenario / What-If
     path("api/v1/scenarios/simulate/", ScenarioSimulateView.as_view()),
+
+    # ── Authentication APIs (Google/Gmail & Email) ──
+    path("api/v1/auth/google/", GoogleAuthView.as_view()),
+    path("api/v1/auth/signup/", EmailSignupView.as_view()),
+    path("api/v1/auth/login/", EmailLoginView.as_view()),
+    path("api/v1/auth/me/", CurrentUserView.as_view()),
 ]
 
 from django.views.static import serve

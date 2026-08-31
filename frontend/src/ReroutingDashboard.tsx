@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import UserNavProfile from './UserNavProfile';
 
 interface ReroutingDashboardProps {
   onNavigate: (page: 'LANDING' | 'NAVIGATOR' | 'COMMAND_CENTER' | 'PREDICTIONS' | 'REROUTING' | 'INTERVENTIONS') => void;
@@ -212,12 +213,15 @@ export default function ReroutingDashboard({ onNavigate }: ReroutingDashboardPro
           </nav>
         </div>
 
-        <div className="flex items-center gap-5 font-mono">
-          <span className="text-on-surface-variant text-xs tracking-wider">{currentTime || '12:45:02 UTC'}</span>
-          <div className="bg-emerald-950/60 border border-emerald-500/30 text-emerald-400 px-3 py-1 rounded-full text-xs font-bold flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(52,211,153,0.8)]"></span>
-            HUMAN-IN-THE-LOOP (NO AUTO-DISPATCH)
+        <div className="flex items-center gap-4">
+          <div className="hidden sm:flex items-center gap-5 font-mono">
+            <span className="text-on-surface-variant text-xs tracking-wider">{currentTime || '12:45:02 UTC'}</span>
+            <div className="bg-emerald-950/60 border border-emerald-500/30 text-emerald-400 px-3 py-1 rounded-full text-xs font-bold flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(52,211,153,0.8)]"></span>
+              HUMAN-IN-THE-LOOP (NO AUTO-DISPATCH)
+            </div>
           </div>
+          <UserNavProfile />
         </div>
       </header>
 

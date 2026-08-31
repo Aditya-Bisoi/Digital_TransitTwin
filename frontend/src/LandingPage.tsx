@@ -1,3 +1,5 @@
+import UserNavProfile from './UserNavProfile';
+
 interface LandingPageProps {
   onEnterNavigator: () => void;
   onEnterCommandCenter: () => void;
@@ -41,8 +43,8 @@ export default function LandingPage({ onEnterNavigator, onEnterCommandCenter, on
             <button onClick={onEnterCommandCenter} className="font-label-sm text-on-surface-variant hover:text-white transition-colors tracking-wide bg-transparent border-none cursor-pointer">Analytics</button>
           </div>
         </div>
-        <div className="flex items-center gap-6">
-          <button className="font-label-sm text-on-surface-variant hover:text-white transition-colors uppercase tracking-wider bg-transparent border-none cursor-pointer">Log In</button>
+        <div className="flex items-center gap-4">
+          <UserNavProfile />
           <button
             onClick={onEnterCommandCenter}
             className="bg-surface-container-high border border-outline-variant hover:border-surface-tint hover:bg-surface-container-highest text-white px-5 py-2.5 rounded font-label-sm tracking-wider uppercase transition-all duration-300 flex items-center gap-2 cursor-pointer"

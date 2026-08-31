@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import UserNavProfile from './UserNavProfile';
 
 interface InterventionSimulatorProps {
   onNavigate: (page: 'LANDING' | 'NAVIGATOR' | 'COMMAND_CENTER' | 'PREDICTIONS' | 'REROUTING' | 'INTERVENTIONS') => void;
@@ -244,6 +245,7 @@ export default function InterventionSimulator({ onNavigate }: InterventionSimula
               {p.icon} {p.label}
             </button>
           ))}
+          <UserNavProfile />
         </div>
       </div>
 
