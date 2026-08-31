@@ -218,13 +218,15 @@ class Command(BaseCommand):
             for v_idx in range(1, num_vehicles + 1):
                 stop_idx = ((v_idx - 1) * max(1, num_stops // max(1, num_vehicles))) % num_stops
                 assigned_stop = stop_registry[stops_list[stop_idx]['name']]
+                ref_num = int(ref) if ref.isdigit() else 1
+                init_occ = 18 + ((v_idx * 7 + ref_num * 5) % 27)
                 vehicle = Vehicle.objects.create(
                     identifier=f"BUS-R{ref}-{v_idx:02d}",
                     vehicle_type="Mo Bus",
                     route=route,
                     lat=assigned_stop.lat,
                     lon=assigned_stop.lon,
-                    occupancy=0,
+                    occupancy=init_occ,
                     capacity=60,
                     accessible_capacity=2,
                     state='ACTIVE',

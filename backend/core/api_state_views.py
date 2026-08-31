@@ -28,15 +28,18 @@ class StateView(APIView):
                     "queue_count": 0,
                     "timestamp": datetime.now().isoformat()
                 })
+            import hashlib
             for v in Vehicle.objects.all():
                 from data.telemetry_pipeline import process_vehicle_telemetry
+                v_hash = int(hashlib.md5(v.identifier.encode()).hexdigest(), 16) % 10000
+                init_occ = v.occupancy if (v.occupancy and v.occupancy > 0) else (20 + (v_hash % 25))
                 sim_v_id = v.identifier if v.identifier.startswith("SIM-") else f"SIM-{v.identifier}"
                 process_vehicle_telemetry({
                     "vehicle_id": sim_v_id,
                     "lat": v.lat,
                     "lon": v.lon,
                     "speed_kmh": 32.0,
-                    "occupancy": v.occupancy,
+                    "occupancy": init_occ,
                     "accessible_occupancy": 0,
                     "status": "ACTIVE",
                     "route_id": v.route_id,
@@ -128,14 +131,14 @@ class DemoResetView(APIView):
         SANDBOX_RESULTS_DB.clear()
         
         # 2. Reseed DB based on mode
+        from core.management.commands.seed_real_bhubaneswar import Command as SeedRealBhubaneswarCommand
+        from core.management.commands.seed_demo_network import Command as SeedDemoCommand
+        
         if settings.TRANSIT_TWIN_MODE == 'SIMULATION' or getattr(settings, 'USE_OSM', True):
-            # For now, always use OSM if available to preserve Bhubaneswar demo
-            # unless specifically forced to pure simulation Delhi grid.
-            # We'll use OSM by default for the SIH demo.
-            osm_seeder = OsmCommand()
-            osm_seeder.handle()
+            osm_seeder = SeedRealBhubaneswarCommand()
+            osm_seeder.handle(fallback_only=True, skip_osrm=True)
         else:
-            seeder = SeedCommand()
+            seeder = SeedDemoCommand()
             seeder.handle()
 
         # 3. Reload Live State (Clear Cache)
