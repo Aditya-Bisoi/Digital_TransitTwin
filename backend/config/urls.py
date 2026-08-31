@@ -77,8 +77,13 @@ urlpatterns = [
     path("api/v1/scenarios/simulate/", ScenarioSimulateView.as_view()),
 ]
 
-# Serve Vite's hashed assets (JS/CSS) from /assets/
-urlpatterns += static("/assets/", document_root=settings.FRONTEND_DIST_DIR / "assets")
+from django.views.static import serve
+
+# Serve Vite's assets (JS/CSS/images) and Django static files in all environments (DEBUG=True & False)
+urlpatterns += [
+    re_path(r"^assets/(?P<path>.*)$", serve, {"document_root": settings.FRONTEND_DIST_DIR / "assets"}),
+    re_path(r"^static/(?P<path>.*)$", serve, {"document_root": settings.STATIC_ROOT}),
+]
 
 # Catch-all: serve the SPA shell for any remaining route
 urlpatterns += [
