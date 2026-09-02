@@ -15,6 +15,8 @@ import {
   ChevronRight,
 } from 'lucide-react';
 
+import EvidencePhotoPicker from './EvidencePhotoPicker';
+
 interface EmergencyContact {
   id: string;
   name: string;
@@ -107,6 +109,7 @@ export default function EmergencySOS() {
   const [activeView, setActiveView] = useState<'CONTACTS' | 'REPORT'>('CONTACTS');
   const [reportType, setReportType] = useState('');
   const [reportDescription, setReportDescription] = useState('');
+  const [evidencePhoto, setEvidencePhoto] = useState<string | null>(null);
   const [reportSubmitted, setReportSubmitted] = useState(false);
   const [locationStatus, setLocationStatus] = useState<'idle' | 'fetching' | 'done' | 'error'>('idle');
   const [userLocation, setUserLocation] = useState<{ lat: number; lon: number } | null>(null);
@@ -142,20 +145,30 @@ export default function EmergencySOS() {
   const handleReportSubmit = () => {
     if (!reportType) return;
 
-    // In production this would POST to a backend API.
-    // For now we show success feedback.
-    console.log('[EmergencySOS] Incident Report:', {
+    const newIncident = {
+      id: `sos-${Date.now()}`,
       type: reportType,
-      description: reportDescription,
-      location: userLocation,
+      incident_type: reportType,
+      title: reportType.toUpperCase(),
+      severity: 'HIGH',
+      severity_score: 85,
+      location_name: userLocation ? `${userLocation.lat.toFixed(4)}, ${userLocation.lon.toFixed(4)}` : 'Patia, Bhubaneswar',
+      lat: userLocation ? userLocation.lat : 20.29,
+      lon: userLocation ? userLocation.lon : 85.83,
+      description: reportDescription || `Accident/Incident report: ${reportType}`,
+      evidence_photo: evidencePhoto,
       timestamp: new Date().toISOString(),
-    });
+    };
+
+    console.log('[EmergencySOS] Incident Report:', newIncident);
+    window.dispatchEvent(new CustomEvent('sos-incident-created', { detail: newIncident }));
 
     setReportSubmitted(true);
     setTimeout(() => {
       setReportSubmitted(false);
       setReportType('');
       setReportDescription('');
+      setEvidencePhoto(null);
       setActiveView('CONTACTS');
     }, 3000);
   };
@@ -167,6 +180,7 @@ export default function EmergencySOS() {
     setReportSubmitted(false);
     setReportType('');
     setReportDescription('');
+    setEvidencePhoto(null);
   };
 
   return (
@@ -390,6 +404,12 @@ export default function EmergencySOS() {
                           className="w-full bg-zinc-950 border border-zinc-700 text-zinc-100 text-sm rounded-xl p-3 focus:outline-none focus:border-amber-500 font-mono placeholder:text-zinc-600 resize-none"
                         />
                       </div>
+
+                      {/* Photo / Evidence */}
+                      <EvidencePhotoPicker
+                        value={evidencePhoto}
+                        onChange={(photo) => setEvidencePhoto(photo)}
+                      />
 
                       {/* Submit Button */}
                       <button

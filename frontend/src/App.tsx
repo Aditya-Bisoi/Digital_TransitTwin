@@ -139,10 +139,27 @@ function App() {
   const [isComparisonModalOpen, setIsComparisonModalOpen] = useState<boolean>(false);
   const [activeScenarioId, setActiveScenarioId] = useState<string | null>(null);
   const [activeScenarioIncidents, setActiveScenarioIncidents] = useState<any[]>([]);
+  const [selectedMapIncident, setSelectedMapIncident] = useState<any | null>(null);
+  const [isViewingEvidenceModal, setIsViewingEvidenceModal] = useState<boolean>(false);
   const [minuteOfDay, setMinuteOfDay] = useState<number>(630); // 10:30 default
   const [currentFormattedTime, setCurrentFormattedTime] = useState<string>('10:30');
   const [isTimeTravelLive, setIsTimeTravelLive] = useState<boolean>(true);
   const [timeTravelHeatmapGeojson, setTimeTravelHeatmapGeojson] = useState<any>(null);
+
+  useEffect(() => {
+    const handleSOSCreated = (e: any) => {
+      if (e.detail) {
+        const sosInc = e.detail;
+        setActiveScenarioIncidents((prev) => [sosInc, ...prev]);
+        setSelectedMapIncident(sosInc);
+        if (sosInc.lat && sosInc.lon && mapRef.current) {
+          mapRef.current.flyTo({ center: [sosInc.lon, sosInc.lat], zoom: 14 });
+        }
+      }
+    };
+    window.addEventListener('sos-incident-created' as any, handleSOSCreated as any);
+    return () => window.removeEventListener('sos-incident-created' as any, handleSOSCreated as any);
+  }, []);
 
   // Time Travel State Fetcher
   const handleTimeTravelChange = (minuteOrFn: number | ((prev: number) => number)) => {
@@ -198,6 +215,23 @@ function App() {
   };
 
   const handleInjectScenarioIncident = (incidentData: any) => {
+    const newInc = {
+      id: incidentData.id || `inc-${Date.now()}`,
+      title: incidentData.title || incidentData.incident_type,
+      incident_type: incidentData.incident_type,
+      location_name: incidentData.location_name || 'Patia, Bhubaneswar',
+      lat: incidentData.lat || 20.29,
+      lon: incidentData.lon || 85.83,
+      severity: incidentData.severity >= 4 ? 'HIGH' : 'MODERATE',
+      severity_score: incidentData.severity_score || 80,
+      description: incidentData.description || 'Simulated incident disruption.',
+      evidence_photo: incidentData.evidence_photo,
+      timestamp: new Date().toISOString(),
+    };
+    setActiveScenarioIncidents((prev) => [newInc, ...prev]);
+    setSelectedMapIncident(newInc);
+    setWorkflowState('DISRUPTION');
+
     fetch('/api/v1/scenarios/incidents/', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -205,16 +239,12 @@ function App() {
     })
       .then((r) => r.json())
       .then((res) => {
-        setActiveScenarioId(res.scenario_id);
+        if (res.scenario_id) setActiveScenarioId(res.scenario_id);
         if (res.simulation_impact?.blast_radius) {
           setBlastRadius(res.simulation_impact.blast_radius);
-          setWorkflowState('DISRUPTION');
-        }
-        if (res.incident) {
-          setActiveScenarioIncidents((prev) => [...prev, res.incident]);
         }
       })
-      .catch((err) => console.error('Inject incident failed:', err));
+      .catch((err) => console.warn('Backend scenario API offline, using local simulation state:', err));
   };
 
   const handleResetScenarioIncidents = () => {
@@ -1384,7 +1414,151 @@ function App() {
                   </Marker>
                 );
               })}
+
+            {/* Incident Markers on Live Map */}
+            {activeScenarioIncidents.map((inc, index) => {
+              const incLat = inc.lat || (inc.location_stop_id ? stops.find(s => String(s.id) === String(inc.location_stop_id))?.lat : 20.29) || 20.29;
+              const incLon = inc.lon || (inc.location_stop_id ? stops.find(s => String(s.id) === String(inc.location_stop_id))?.lon : 85.83) || 85.83;
+
+              return (
+                <Marker
+                  key={inc.id || `incident-marker-${index}`}
+                  longitude={incLon}
+                  latitude={incLat}
+                  anchor="center"
+                  onClick={(e) => {
+                    e.originalEvent.stopPropagation();
+                    setSelectedMapIncident(inc);
+                  }}
+                >
+                  <div className="relative flex flex-col items-center cursor-pointer group z-40">
+                    <span className="absolute -inset-3 rounded-full bg-rose-500/40 animate-ping" />
+                    <span className="absolute -inset-1.5 rounded-full bg-rose-600/60 animate-pulse" />
+                    <div className="relative z-10 w-9 h-9 rounded-full bg-gradient-to-br from-rose-600 to-red-700 text-white font-extrabold flex items-center justify-center text-sm shadow-[0_0_20px_rgba(225,29,72,0.8)] border-2 border-white transform hover:scale-125 transition-transform">
+                      🚨
+                    </div>
+                    <div className="mt-1 px-2 py-0.5 rounded-full bg-zinc-950/90 border border-rose-500/50 text-[9px] font-mono font-bold text-rose-300 shadow-md whitespace-nowrap">
+                      {inc.title || inc.incident_type || 'INCIDENT'}
+                    </div>
+                  </div>
+                </Marker>
+              );
+            })}
           </Map>
+
+          {/* Map Incident Details Overlay Card (Requirement #10) */}
+          {selectedMapIncident && (
+            <div className="absolute top-24 left-6 z-30 w-80 bg-zinc-950/95 border border-rose-500/50 rounded-2xl p-4 shadow-[0_0_30px_rgba(244,63,94,0.35)] backdrop-blur-md font-sans text-zinc-100 animate-in fade-in zoom-in-95 duration-150">
+              <div className="flex items-start justify-between border-b border-zinc-800 pb-2 mb-3">
+                <div>
+                  <div className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-rose-400">
+                    <span>🚨</span>
+                    <span>{selectedMapIncident.title || selectedMapIncident.incident_type || 'ROAD ACCIDENT'}</span>
+                  </div>
+                  <span className="inline-block mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-black tracking-widest bg-rose-950/80 text-rose-300 border border-rose-500/60 uppercase">
+                    {selectedMapIncident.severity === 'HIGH' || selectedMapIncident.severity >= 4 ? 'HIGH' : selectedMapIncident.severity || 'HIGH'}
+                  </span>
+                </div>
+                <button
+                  onClick={() => setSelectedMapIncident(null)}
+                  className="w-6 h-6 rounded-full bg-zinc-900 text-zinc-400 hover:text-white flex items-center justify-center text-xs border border-zinc-800"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="space-y-3 text-xs">
+                <div>
+                  <span className="text-[10px] font-mono uppercase text-zinc-400 block font-bold">Location:</span>
+                  <span className="font-bold text-zinc-200">{selectedMapIncident.location_name || 'Patia'}</span>
+                </div>
+
+                <div>
+                  <span className="text-[10px] font-mono uppercase text-zinc-400 block font-bold">Description:</span>
+                  <p className="text-zinc-300 text-xs bg-zinc-900/80 p-2.5 rounded-xl border border-zinc-800 font-sans leading-relaxed">
+                    {selectedMapIncident.description || 'Accident blocking two lanes.'}
+                  </p>
+                </div>
+
+                {/* EVIDENCE */}
+                <div className="pt-2 border-t border-zinc-800/80">
+                  <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-400 block mb-2">
+                    EVIDENCE
+                  </span>
+                  {selectedMapIncident.evidence_photo ? (
+                    <div className="flex items-center gap-3 bg-zinc-900/90 p-2 rounded-xl border border-zinc-800">
+                      <div className="w-12 h-12 rounded-lg bg-zinc-950 overflow-hidden border border-zinc-700 shrink-0">
+                        <img
+                          src={selectedMapIncident.evidence_photo}
+                          alt="Incident evidence thumbnail"
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                      <button
+                        onClick={() => setIsViewingEvidenceModal(true)}
+                        className="flex-1 py-2 px-3 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/40 text-xs font-bold transition-colors flex items-center justify-center gap-1.5 shadow-sm"
+                      >
+                        <span>🔍 View Evidence</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="p-2 bg-zinc-900/40 rounded-lg border border-zinc-800 text-[11px] text-zinc-500 italic">
+                      No photo attached
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Full Evidence Viewer Modal */}
+          {isViewingEvidenceModal && selectedMapIncident?.evidence_photo && (
+            <div className="fixed inset-0 z-[220] bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+              <div className="bg-zinc-950 border border-rose-500/50 rounded-2xl max-w-lg w-full p-5 flex flex-col gap-4 shadow-2xl animate-in fade-in zoom-in-95">
+                <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
+                  <div className="flex items-center gap-2 text-rose-400 font-bold text-sm">
+                    <span>📷 Photo Evidence</span>
+                  </div>
+                  <button
+                    onClick={() => setIsViewingEvidenceModal(false)}
+                    className="w-8 h-8 rounded-full bg-zinc-900 border border-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center text-sm"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <div className="relative rounded-xl overflow-hidden border border-zinc-800 max-h-[60vh] bg-black flex items-center justify-center">
+                  <img
+                    src={selectedMapIncident.evidence_photo}
+                    alt="Full Incident Evidence"
+                    className="w-full h-full object-contain"
+                  />
+                </div>
+
+                <div className="bg-zinc-900/70 p-3 rounded-xl border border-zinc-800 text-xs space-y-1 font-sans">
+                  <div className="text-zinc-100 font-extrabold uppercase text-sm">
+                    {selectedMapIncident.title || selectedMapIncident.incident_type}
+                  </div>
+                  <div className="text-zinc-300">📍 Location: <strong>{selectedMapIncident.location_name || 'Patia'}</strong></div>
+                  <div className="text-zinc-400 text-[11px] mt-1">
+                    {selectedMapIncident.description}
+                  </div>
+                  {selectedMapIncident.timestamp && (
+                    <div className="text-[10px] font-mono text-zinc-500 pt-1 border-t border-zinc-800/60 mt-1">
+                      🕒 Timestamp: {new Date(selectedMapIncident.timestamp).toLocaleString()}
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  onClick={() => setIsViewingEvidenceModal(false)}
+                  className="w-full py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 hover:text-white font-bold text-xs transition-colors"
+                >
+                  Close Evidence
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Floating Map Navigation & Zoom Controls (Bottom-Right) */}
           <div className="absolute bottom-6 right-6 z-20 flex flex-col gap-1.5 font-mono shadow-2xl">

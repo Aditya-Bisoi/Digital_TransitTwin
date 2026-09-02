@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { AlertOctagon, X, Zap, RotateCcw, MapPin, Users, Clock, ShieldAlert, Bus } from 'lucide-react';
+import EvidencePhotoPicker from './EvidencePhotoPicker';
 
 interface IncidentInjectionModalProps {
   isOpen: boolean;
@@ -44,6 +45,7 @@ export const IncidentInjectionModal: React.FC<IncidentInjectionModalProps> = ({
   const [affectedVehicleId, setAffectedVehicleId] = useState<string>('MO-BUS-B17');
   const [accessibilityImpact, setAccessibilityImpact] = useState(false);
   const [description, setDescription] = useState('Simulated high-demand surge from public gathering.');
+  const [evidencePhoto, setEvidencePhoto] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   if (!isOpen) return null;
@@ -68,6 +70,8 @@ export const IncidentInjectionModal: React.FC<IncidentInjectionModalProps> = ({
       location_name: selectedStop ? selectedStop.name : 'Central Transit Corridor',
       location_stop_id: selectedStop ? selectedStop.id : Number(selectedStopId) || null,
       location_edge_id: selectedEdgeId ? Number(selectedEdgeId) : null,
+      lat: selectedStop ? selectedStop.lat : 20.29,
+      lon: selectedStop ? selectedStop.lon : 85.83,
       severity,
       severity_score: severity * 20,
       duration_minutes: Number(durationMinutes),
@@ -76,6 +80,7 @@ export const IncidentInjectionModal: React.FC<IncidentInjectionModalProps> = ({
       affected_vehicle_id: affectedVehicleId || null,
       accessibility_impact: accessibilityImpact,
       description,
+      evidence_photo: evidencePhoto,
     };
 
     onInject(payload);
@@ -250,6 +255,12 @@ export const IncidentInjectionModal: React.FC<IncidentInjectionModalProps> = ({
               />
             </div>
           </div>
+
+          {/* Photo / Evidence */}
+          <EvidencePhotoPicker
+            value={evidencePhoto}
+            onChange={(photo) => setEvidencePhoto(photo)}
+          />
 
           {/* Accessibility Toggle */}
           <div className="flex items-center justify-between p-3 bg-zinc-900/60 rounded-xl border border-zinc-800">
