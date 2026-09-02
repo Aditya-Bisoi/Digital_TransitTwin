@@ -1877,6 +1877,7 @@ function App() {
                     blast_radius: blastRadius,
                   }}
                   onOpenSandbox={runSandbox}
+                  onOpenAIRecommendation={() => setIsAIRecommendationOpen(true)}
                 />
 
                 {/* Secondary Raw Network Metrics */}
@@ -2058,27 +2059,32 @@ function App() {
               ✕
             </button>
             <AIRecommendationCard
-              activeScenarioId={activeScenarioId}
-              onSimulate={(rec) => {
-                fetch('/api/v1/recommendations/simulate/', {
+              currentDisruptionId={currentDisruptionId || 1}
+              profile={profile}
+              onProfileChange={setProfile}
+              onSimulate={(rec, scenarioId) => {
+                if (scenarioId) setActiveScenarioId(scenarioId);
+                setWorkflowState('SANDBOX');
+                setIsAIRecommendationOpen(false);
+              }}
+              onApproveIntervention={(candidateId, scenarioId) => {
+                setIsProcessing(true);
+                fetch(`/api/v1/sandbox/${candidateId}/approve/`, {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify(rec),
+                  body: JSON.stringify({ scenario_id: scenarioId || activeScenarioId }),
                 })
                   .then((r) => r.json())
-                  .then((res) => {
-                    setSandboxResult(res.simulation_result);
-                    setWorkflowState('SANDBOX');
+                  .then(() => {
+                    setIsProcessing(false);
+                    setWorkflowState('VERIFIED');
+                    setIsAIRecommendationOpen(false);
+                  })
+                  .catch(() => {
+                    setIsProcessing(false);
+                    setWorkflowState('VERIFIED');
                     setIsAIRecommendationOpen(false);
                   });
-              }}
-              onApplyToScenario={() => {
-                setWorkflowState('VERIFIED');
-                setIsAIRecommendationOpen(false);
-              }}
-              onOpenComparison={() => {
-                setIsAIRecommendationOpen(false);
-                setIsComparisonModalOpen(true);
               }}
             />
           </div>

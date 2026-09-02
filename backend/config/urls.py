@@ -18,6 +18,8 @@ from core.api_bus_availability_views import BusAvailabilityView
 from core.api_auth_views import GoogleAuthView, EmailLoginView, EmailSignupView, CurrentUserView
 from optimization.api_rerouting_views import ReroutingScenariosView, ReroutingCalculateView
 
+from core.api_recommendation_views import RecommendationAnalyzeView
+
 # New Digital Twin expansion views
 from simulation.api_views import (
     EventListView, ActiveEventsView,
@@ -26,7 +28,7 @@ from simulation.api_views import (
     ScenarioSimulateView,
     # 5 Major Capabilities
     ScenarioIncidentView, ScenarioDetailView, ScenarioIncidentSimulateView,
-    RecommendationAnalyzeView, RecommendationSimulateView,
+    RecommendationSimulateView,
     WhatIfComparisonView, TimeTravelDigitalTwinView,
     # Ride-Hailing / On-Demand Mobility
     RideHailingRouteView,

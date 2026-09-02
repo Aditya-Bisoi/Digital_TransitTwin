@@ -7,6 +7,7 @@ interface DisruptionSeverityCardProps {
   disruption: DisruptionInput;
   title?: string;
   onOpenSandbox?: () => void;
+  onOpenAIRecommendation?: () => void;
   compact?: boolean;
   className?: string;
 }
@@ -15,6 +16,7 @@ export const DisruptionSeverityCard: React.FC<DisruptionSeverityCardProps> = ({
   disruption,
   title,
   onOpenSandbox,
+  onOpenAIRecommendation,
   compact = false,
   className = '',
 }) => {
@@ -165,6 +167,16 @@ export const DisruptionSeverityCard: React.FC<DisruptionSeverityCardProps> = ({
           >
             <ShieldAlert className="w-4 h-4 text-white animate-bounce" />
             <span>DISPATCH EMERGENCY MOBILITY</span>
+          </button>
+        )}
+
+        {onOpenAIRecommendation && (
+          <button
+            onClick={onOpenAIRecommendation}
+            className="w-full bg-gradient-to-r from-indigo-900/70 to-purple-900/70 hover:from-indigo-800/80 hover:to-purple-800/80 text-indigo-200 font-mono font-bold text-xs py-2 px-3 rounded-lg flex items-center justify-center gap-2 border border-indigo-500/40 transition-colors shadow-md shadow-indigo-950/40"
+          >
+            <span className="text-sm">🤖</span>
+            <span>AI RECOMMENDATION → ANALYZE NETWORK</span>
           </button>
         )}
 

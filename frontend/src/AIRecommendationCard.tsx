@@ -2,233 +2,218 @@ import React, { useState } from 'react';
 import {
   BrainCircuit,
   Zap,
-  TrendingDown,
-  TrendingUp,
-  ShieldCheck,
-  BatteryCharging,
-  Users,
   CheckCircle2,
-  Sliders,
   Play,
   RotateCw,
-  Scale,
-  Clock,
+  AlertTriangle,
 } from 'lucide-react';
 
 interface AIRecommendationCardProps {
-  onSimulate?: (rec: any) => void;
-  onApplyToScenario?: (rec: any) => void;
-  onOpenComparison?: () => void;
-  activeScenarioId?: string | null;
+  currentDisruptionId?: number | null;
+  profile?: string;
+  onProfileChange?: (profile: string) => void;
+  onSimulate?: (recommendation: any, scenarioId?: string) => void;
+  onApproveIntervention?: (candidateId: string, scenarioId?: string) => void;
   className?: string;
 }
 
-const PROFILES = [
-  { id: 'BALANCED', label: 'Balanced', icon: '⚖️' },
-  { id: 'MINIMUM_DELAY', label: 'Min Delay', icon: '⏱️' },
-  { id: 'SAFETY_FIRST', label: 'Safety First', icon: '🛡️' },
-  { id: 'ENERGY_EFFICIENT', label: 'Energy Efficient', icon: '🔋' },
-  { id: 'ACCESSIBILITY_FIRST', label: 'Accessibility', icon: '♿' },
-];
-
 export const AIRecommendationCard: React.FC<AIRecommendationCardProps> = ({
+  currentDisruptionId,
+  profile = 'BALANCED',
+  onProfileChange,
   onSimulate,
-  onApplyToScenario,
-  onOpenComparison,
-  activeScenarioId,
+  onApproveIntervention,
   className = '',
 }) => {
-  const [profile, setProfile] = useState('BALANCED');
-  const [isLoading, setIsLoading] = useState(false);
+  const [isProcessing, setIsProcessing] = useState(false);
   const [recommendationData, setRecommendationData] = useState<any>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const fetchRecommendations = async (selectedProfile = profile) => {
-    setIsLoading(true);
-    try {
-      const res = await fetch('/api/v1/recommendations/analyze/', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          objective_profile: selectedProfile,
-          scenario_id: activeScenarioId,
-        }),
-      });
-      const data = await res.json();
-      setRecommendationData(data);
-    } catch (err) {
-      console.error('Failed to fetch recommendations:', err);
+  const analyzeRecommendation = async () => {
+    if (!currentDisruptionId) {
+      alert("Create or select a disruption first.");
+      return;
     }
-    setIsLoading(false);
+
+    try {
+      setIsProcessing(true);
+      setError(null);
+
+      const response = await fetch(
+        "/api/v1/recommendations/analyze/",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            disruption_id: currentDisruptionId,
+            objective_profile: profile,
+            horizon_minutes: 30,
+          }),
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          data.error || "Recommendation failed"
+        );
+      }
+
+      console.log(
+        "AI Recommendation:",
+        data
+      );
+
+      setRecommendationData(data);
+
+    } catch (err: any) {
+      console.error(
+        "Recommendation analysis failed:",
+        err
+      );
+      setError(err.message || "Unable to generate recommendation.");
+    } finally {
+      setIsProcessing(false);
+    }
   };
 
   React.useEffect(() => {
-    fetchRecommendations(profile);
-  }, [profile, activeScenarioId]);
+    if (currentDisruptionId) {
+      analyzeRecommendation();
+    }
+  }, [currentDisruptionId, profile]);
 
-  const primary = recommendationData?.primary_recommendation;
-  const alternative = recommendationData?.alternative_recommendation;
+  const rec = recommendationData?.recommendation;
+  const scenarioId = recommendationData?.scenario_id;
 
   return (
-    <div className={`bg-zinc-950 border border-indigo-500/40 rounded-2xl p-5 font-sans text-zinc-100 shadow-2xl shadow-indigo-950/40 ${className}`}>
+    <div className={`bg-zinc-950 border border-indigo-500/40 rounded-2xl p-4 font-sans text-zinc-100 shadow-2xl shadow-indigo-950/40 ${className}`}>
       
       {/* Header */}
-      <div className="flex items-center justify-between pb-3.5 border-b border-zinc-800">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400">
-            <BrainCircuit className="w-4 h-4" />
-          </div>
-          <div>
-            <h3 className="text-xs font-black tracking-widest uppercase text-white flex items-center gap-2">
-              AI Decision Engine
-            </h3>
-            <p className="text-[10px] font-mono text-zinc-400">
-              Multi-criteria optimization for operator decision support
-            </p>
-          </div>
+      <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
+        <div className="flex items-center gap-2">
+          <span className="text-base">🤖</span>
+          <h3 className="text-xs font-black tracking-widest uppercase text-white">
+            AI RECOMMENDATION
+          </h3>
         </div>
 
         <button
-          onClick={() => fetchRecommendations()}
-          disabled={isLoading}
+          onClick={analyzeRecommendation}
+          disabled={isProcessing || !currentDisruptionId}
           className="flex items-center gap-1 text-[10px] font-mono font-bold bg-zinc-900 hover:bg-zinc-800 border border-zinc-700/60 px-2.5 py-1 rounded-lg transition-colors text-zinc-300 disabled:opacity-50"
         >
-          <RotateCw className={`w-3 h-3 ${isLoading ? 'animate-spin' : ''}`} />
-          <span>Analyze Network</span>
+          <RotateCw className={`w-3 h-3 ${isProcessing ? 'animate-spin' : ''}`} />
+          <span>{isProcessing ? 'ANALYZING...' : 'ANALYZE NETWORK'}</span>
         </button>
       </div>
 
-      {/* Profile Selector */}
-      <div className="mt-3.5">
-        <div className="flex items-center justify-between text-[10px] font-mono font-bold uppercase tracking-widest text-zinc-400 mb-1.5">
-          <span>Optimization Objective</span>
-          <span className="text-indigo-400">{profile}</span>
+      {error && (
+        <div className="mt-3 p-2.5 bg-rose-950/40 border border-rose-900/60 rounded-xl text-xs text-rose-300">
+          {error}
         </div>
-        <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
-          {PROFILES.map((p) => (
-            <button
-              key={p.id}
-              onClick={() => {
-                setProfile(p.id);
-                fetchRecommendations(p.id);
-              }}
-              className={`px-2 py-1.5 rounded-lg text-[10px] font-mono font-bold transition-all text-center flex items-center justify-center gap-1 ${
-                profile === p.id
-                  ? 'bg-indigo-600 text-white shadow-md shadow-indigo-950 border border-indigo-400'
-                  : 'bg-zinc-900/80 text-zinc-400 hover:bg-zinc-800 border border-zinc-800/80'
-              }`}
-            >
-              <span>{p.icon}</span>
-              <span className="truncate">{p.label}</span>
-            </button>
-          ))}
-        </div>
-      </div>
+      )}
 
-      {/* Primary Recommendation Card */}
-      {primary ? (
-        <div className="mt-4 bg-gradient-to-br from-indigo-950/40 via-zinc-900/60 to-zinc-950 border border-indigo-500/30 rounded-xl p-4 space-y-3">
-          <div className="flex items-start justify-between gap-2">
+      {rec ? (
+        <div className="mt-3 space-y-3">
+          {/* Priority Badge */}
+          <div>
+            <span className={`text-[10px] font-mono font-black px-2.5 py-0.5 rounded-full uppercase tracking-wider border ${
+              rec.priority === 'CRITICAL'
+                ? 'bg-rose-950/90 text-rose-300 border-rose-500/60 animate-pulse'
+                : rec.priority === 'HIGH'
+                ? 'bg-orange-950/90 text-orange-300 border-orange-500/60'
+                : 'bg-indigo-950/90 text-indigo-300 border-indigo-500/60'
+            }`}>
+              {rec.priority} PRIORITY
+            </span>
+          </div>
+
+          {/* Action Title */}
+          <div>
+            <h4 className="text-sm font-black text-white uppercase tracking-wide">
+              {rec.action || 'REROUTE VEHICLE'}
+            </h4>
+          </div>
+
+          {/* Why? Section */}
+          <div className="bg-zinc-900/80 p-3 rounded-xl border border-zinc-800/80 text-xs">
+            <span className="font-mono font-bold text-[10px] uppercase text-zinc-400 block mb-1.5">
+              Why?
+            </span>
+            <ul className="space-y-1 text-zinc-300 text-xs">
+              {rec.impact?.waiting_minutes_saved > 0 && (
+                <li className="flex items-center gap-1.5">
+                  <span className="text-emerald-400">•</span>
+                  <span>Reduces passenger delay by <strong>{rec.impact.waiting_minutes_saved} min</strong></span>
+                </li>
+              )}
+              {rec.impact?.crowding_ratio_reduction > 0 && (
+                <li className="flex items-center gap-1.5">
+                  <span className="text-emerald-400">•</span>
+                  <span>Reduces crowding by <strong>{(rec.impact.crowding_ratio_reduction * 100).toFixed(0)}%</strong></span>
+                </li>
+              )}
+              {(!rec.impact?.waiting_minutes_saved && !rec.impact?.crowding_ratio_reduction) && (
+                <li className="text-zinc-400 italic">
+                  {rec.reason || 'Optimal score under the selected objective.'}
+                </li>
+              )}
+            </ul>
+          </div>
+
+          {/* Telemetry Metrics */}
+          <div className="grid grid-cols-2 gap-2 text-xs font-mono bg-zinc-900/50 p-2.5 rounded-xl border border-zinc-800/60">
             <div>
-              <span className="text-[10px] font-mono font-bold text-indigo-400 uppercase tracking-widest bg-indigo-950/80 px-2 py-0.5 rounded border border-indigo-500/30">
-                RECOMMENDED ACTION
-              </span>
-              <h4 className="text-sm font-black text-white mt-1.5">{primary.title}</h4>
-            </div>
-            <span className="text-[10px] font-mono font-black px-2 py-0.5 rounded-full bg-rose-950 text-rose-300 border border-rose-500/50">
-              PRIORITY: {primary.priority}
-            </span>
-          </div>
-
-          {/* Reason Section */}
-          <div className="bg-zinc-950/60 p-2.5 rounded-lg border border-zinc-800/60 text-xs text-zinc-300 font-sans">
-            <span className="font-mono font-bold text-[10px] uppercase text-zinc-400 block mb-1">
-              Reason & Diagnosis:
-            </span>
-            <p className="leading-relaxed text-[11px] text-zinc-200">{primary.reason}</p>
-          </div>
-
-          {/* Impact Metrics Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center font-mono">
-            <div className="bg-zinc-950/80 p-2 rounded-lg border border-zinc-800/60">
-              <span className="text-[9px] text-zinc-500 uppercase block">Passenger Delay</span>
-              <div className="text-xs font-black text-emerald-400 flex items-center justify-center gap-1 mt-0.5">
-                <TrendingDown className="w-3 h-3" />
-                <span>{primary.impact.passenger_delay_pct}%</span>
-              </div>
-            </div>
-
-            <div className="bg-zinc-950/80 p-2 rounded-lg border border-zinc-800/60">
-              <span className="text-[9px] text-zinc-500 uppercase block">Crowding Relief</span>
-              <div className="text-xs font-black text-emerald-400 flex items-center justify-center gap-1 mt-0.5">
-                <TrendingDown className="w-3 h-3" />
-                <span>{primary.impact.crowding_reduction_pct}%</span>
-              </div>
-            </div>
-
-            <div className="bg-zinc-950/80 p-2 rounded-lg border border-zinc-800/60">
-              <span className="text-[9px] text-zinc-500 uppercase block">Safety Risk</span>
-              <div className="text-xs font-black text-cyan-400 flex items-center justify-center gap-1 mt-0.5">
-                <ShieldCheck className="w-3 h-3" />
-                <span>{primary.impact.safety_risk_pct}%</span>
-              </div>
-            </div>
-
-            <div className="bg-zinc-950/80 p-2 rounded-lg border border-zinc-800/60">
               <span className="text-[9px] text-zinc-500 uppercase block">Energy Impact</span>
-              <div className="text-xs font-black text-amber-400 flex items-center justify-center gap-1 mt-0.5">
-                <BatteryCharging className="w-3 h-3" />
-                <span>{primary.impact.energy_impact_pct}%</span>
-              </div>
+              <span className="text-amber-400 font-bold">
+                {rec.impact?.energy_kwh !== undefined ? `+${rec.impact.energy_kwh} kWh` : '—'}
+              </span>
+            </div>
+            <div>
+              <span className="text-[9px] text-zinc-500 uppercase block">Confidence</span>
+              <span className="text-cyan-400 font-bold">
+                {rec.confidence || '85%'}
+              </span>
             </div>
           </div>
 
-          {/* Alternative Suggestion Pill */}
-          {alternative && (
-            <div className="bg-zinc-900/60 p-2.5 rounded-lg border border-zinc-800/80 flex items-center justify-between text-xs font-mono">
-              <div className="flex items-center gap-2">
-                <span className="text-zinc-500 text-[10px] uppercase font-bold">Alternative:</span>
-                <span className="text-zinc-300 font-bold">{alternative.title}</span>
-              </div>
-              <span className="text-[10px] text-indigo-400">Score: {alternative.score}</span>
-            </div>
-          )}
+          {/* Actions: SIMULATE & APPROVE */}
+          <div className="grid grid-cols-2 gap-2 pt-1">
+            <button
+              onClick={() => onSimulate && onSimulate(rec, scenarioId)}
+              className="py-2.5 px-3 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-mono font-bold rounded-xl border border-zinc-700 transition-all flex items-center justify-center gap-1.5 active:scale-95"
+            >
+              <Play className="w-3.5 h-3.5 text-indigo-400" />
+              <span>SIMULATE</span>
+            </button>
 
-          {/* Action CTAs */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-zinc-800">
-            {onSimulate && (
-              <button
-                onClick={() => onSimulate(primary)}
-                className="px-3 py-2 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-mono font-bold rounded-lg border border-zinc-700 transition-colors flex items-center justify-center gap-1.5"
-              >
-                <Play className="w-3 h-3 text-indigo-400" />
-                <span>Simulate</span>
-              </button>
-            )}
-
-            {onApplyToScenario && (
-              <button
-                onClick={() => onApplyToScenario(primary)}
-                className="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-mono font-bold rounded-lg shadow-md shadow-indigo-950 transition-colors flex items-center justify-center gap-1.5"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Apply to Scenario</span>
-              </button>
-            )}
-
-            {onOpenComparison && (
-              <button
-                onClick={onOpenComparison}
-                className="px-3 py-2 bg-zinc-800 hover:bg-zinc-700 text-cyan-300 text-xs font-mono font-bold rounded-lg border border-cyan-500/30 transition-colors flex items-center justify-center gap-1.5"
-              >
-                <Scale className="w-3.5 h-3.5 text-cyan-400" />
-                <span>What-If Compare</span>
-              </button>
-            )}
+            <button
+              onClick={() => onApproveIntervention && onApproveIntervention(rec.candidate_id, scenarioId)}
+              className="py-2.5 px-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-mono font-black rounded-xl shadow-lg shadow-emerald-950 transition-all flex items-center justify-center gap-1.5 active:scale-95"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>APPROVE</span>
+            </button>
           </div>
+
+          {/* Operator Approval Note */}
+          <div className="text-center pt-1">
+            <span className="text-[10px] font-mono text-zinc-500 tracking-wider uppercase">
+              Requires operator approval
+            </span>
+          </div>
+        </div>
+      ) : !isProcessing ? (
+        <div className="p-6 text-center text-zinc-500 text-xs font-mono">
+          {currentDisruptionId ? 'Click "ANALYZE NETWORK" to generate recommendation.' : 'Select or simulate a disruption to enable recommendations.'}
         </div>
       ) : (
-        <div className="p-6 text-center text-zinc-500 text-xs font-mono">
-          Analyzing digital-twin topology and demand flow...
+        <div className="p-6 text-center text-indigo-400 text-xs font-mono animate-pulse">
+          Evaluating candidates in Pre-Action Sandbox...
         </div>
       )}
     </div>
