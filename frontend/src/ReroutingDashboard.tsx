@@ -3,6 +3,8 @@ import UserNavProfile from './UserNavProfile';
 
 interface ReroutingDashboardProps {
   onNavigate: (page: 'LANDING' | 'NAVIGATOR' | 'COMMAND_CENTER' | 'PREDICTIONS' | 'REROUTING' | 'INTERVENTIONS') => void;
+  selectedVehicle?: any;
+  onClearVehicle?: () => void;
 }
 
 interface RerouteResult {
@@ -24,7 +26,8 @@ interface RerouteResult {
   weights?: { alpha: number; beta: number; gamma: number };
 }
 
-export default function ReroutingDashboard({ onNavigate }: ReroutingDashboardProps) {
+export default function ReroutingDashboard({ onNavigate, selectedVehicle, onClearVehicle }: ReroutingDashboardProps) {
+  const [activeVehicle, setActiveVehicle] = useState<any>(selectedVehicle || null);
   const [currentTime, setCurrentTime] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [requireAccessibility, setRequireAccessibility] = useState(true);
@@ -32,8 +35,10 @@ export default function ReroutingDashboard({ onNavigate }: ReroutingDashboardPro
   const [beta, setBeta] = useState<number>(0.45);
   const [gamma, setGamma] = useState<number>(50.0);
   
-  const [scenarios, setScenarios] = useState<any>({ stops: [], edges: [], active_disruptions: [] });
+  const [scenarios, setScenarios] = useState<any>({ stops: [], edges: [], active_disruptions: [], vehicles: [] });
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | number>('');
+  const [originNodeId, setOriginNodeId] = useState<string | number>('');
+  const [destNodeId, setDestNodeId] = useState<string | number>('');
   
   const [result, setResult] = useState<RerouteResult>({
     alternate_route: ['Master Canteen', 'Vani Vihar', 'Jaydev Vihar', 'Patia Square'],
@@ -51,6 +56,21 @@ export default function ReroutingDashboard({ onNavigate }: ReroutingDashboardPro
   });
 
   const [operatorApproved, setOperatorApproved] = useState(false);
+
+  // Sync prop changes into state
+  useEffect(() => {
+    if (selectedVehicle) {
+      setActiveVehicle(selectedVehicle);
+      if (selectedVehicle.current_stop?.id) {
+        setOriginNodeId(selectedVehicle.current_stop.id);
+      } else if (selectedVehicle.route_stops?.[0]?.id) {
+        setOriginNodeId(selectedVehicle.route_stops[0].id);
+      }
+      if (selectedVehicle.route_stops && selectedVehicle.route_stops.length > 0) {
+        setDestNodeId(selectedVehicle.route_stops[selectedVehicle.route_stops.length - 1].id);
+      }
+    }
+  }, [selectedVehicle]);
 
   // Live UTC Clock
   useEffect(() => {
@@ -84,16 +104,24 @@ export default function ReroutingDashboard({ onNavigate }: ReroutingDashboardPro
     setLoading(true);
     setOperatorApproved(false);
     
+    const payload: any = {
+      blocked_edge_id: selectedEdgeId,
+      require_accessibility: requireAccessibility,
+      alpha: Number(alpha),
+      beta: Number(beta),
+      gamma: Number(gamma)
+    };
+
+    if (activeVehicle) {
+      payload.vehicle_id = activeVehicle.vehicle_id || activeVehicle.identifier || activeVehicle.id;
+      if (originNodeId) payload.origin_node = originNodeId;
+      if (destNodeId) payload.destination_node = destNodeId;
+    }
+
     fetch('/api/v1/rerouting/calculate/', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        blocked_edge_id: selectedEdgeId,
-        require_accessibility: requireAccessibility,
-        alpha: Number(alpha),
-        beta: Number(beta),
-        gamma: Number(gamma)
-      })
+      body: JSON.stringify(payload)
     })
       .then(res => res.json())
       .then(data => {
@@ -230,13 +258,65 @@ export default function ReroutingDashboard({ onNavigate }: ReroutingDashboardPro
       {/* ========================================================= */}
       <main className="flex-1 ml-[80px] mt-16 p-6 lg:p-8 bg-surface overflow-y-auto w-full h-[calc(100vh-64px)]">
         <div className="max-w-[1550px] mx-auto flex flex-col gap-6">
+          
+          {/* Target Vehicle Focus Banner */}
+          {activeVehicle && (
+            <div className="bg-gradient-to-r from-cyan-950/80 via-blue-950/60 to-zinc-900/90 border border-cyan-500/50 rounded-2xl p-4 shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4 animate-fade-in font-sans">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-cyan-500/20 border border-cyan-400/50 flex items-center justify-center text-cyan-300 font-black text-xl shadow-lg">
+                  🚌
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-sm font-black text-white bg-cyan-950 px-2 py-0.5 rounded border border-cyan-500/40">
+                      BUS-{activeVehicle.vehicle_id || activeVehicle.identifier}
+                    </span>
+                    <span className="text-xs font-bold text-cyan-300">
+                      {activeVehicle.route_name || `Route ${activeVehicle.route_id || 'Corridor'}`}
+                    </span>
+                    <span className="text-[10px] font-mono text-emerald-400 bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-800">
+                      TARGET CONTEXT ACTIVE
+                    </span>
+                  </div>
+                  <div className="text-xs text-zinc-300 font-mono mt-1 flex flex-wrap items-center gap-2">
+                    <span>Origin / Current: <strong className="text-white">{activeVehicle.current_stop?.name || 'Bus Current Position'}</strong></span>
+                    <span>→</span>
+                    <span>Target Dest: <strong className="text-emerald-300">{activeVehicle.route_stops?.[activeVehicle.route_stops.length - 1]?.name || 'Route Terminal'}</strong></span>
+                    <span>•</span>
+                    <span>Occupancy: <strong className="text-cyan-300">{activeVehicle.occupancy || 28} / {activeVehicle.capacity || 45} pax</strong></span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={handleCalculateReroute}
+                  disabled={loading}
+                  className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs shadow-md transition-all flex items-center gap-1.5 cursor-pointer border-none"
+                >
+                  <span className="material-symbols-outlined text-sm">cached</span>
+                  <span>Recalculate For This Bus</span>
+                </button>
+                <button
+                  onClick={() => {
+                    setActiveVehicle(null);
+                    if (onClearVehicle) onClearVehicle();
+                  }}
+                  className="px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white font-bold text-xs border border-zinc-700 transition-all cursor-pointer"
+                >
+                  ✕ Clear Bus Context
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Header & Subtitle */}
           <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-3 border-b border-outline-variant/15 pb-4">
             <div>
               <h1 className="text-2xl lg:text-3xl font-extrabold text-on-surface tracking-tight mb-1 flex items-center gap-3">
                 <span>Rerouting Sandbox</span>
                 <span className="text-xs bg-surface-container-high px-3 py-1 rounded-full font-mono text-zinc-400 border border-outline-variant/20 font-normal">
-                  Multi-Objective Evaluation Engine
+                  {activeVehicle ? `Focused Detour Evaluation: BUS-${activeVehicle.vehicle_id || activeVehicle.identifier}` : 'Multi-Objective Evaluation Engine'}
                 </span>
               </h1>
               <p className="text-xs lg:text-sm text-on-surface-variant font-normal">
@@ -333,6 +413,44 @@ export default function ReroutingDashboard({ onNavigate }: ReroutingDashboardPro
                   <span className="material-symbols-outlined text-secondary">tune</span>
                   <span>Disruption Parameters</span>
                 </h2>
+
+                {/* Target Vehicle Selector */}
+                <div className="space-y-2 mb-4">
+                  <label className="text-xs font-mono text-on-surface-variant uppercase tracking-wider block flex items-center justify-between">
+                    <span>Target Fleet Bus</span>
+                    {activeVehicle && <span className="text-cyan-400 font-bold text-[10px]">SELECTED</span>}
+                  </label>
+                  <select
+                    value={activeVehicle?.identifier || activeVehicle?.vehicle_id || ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) {
+                        setActiveVehicle(null);
+                        if (onClearVehicle) onClearVehicle();
+                      } else {
+                        const found = (scenarios.vehicles || []).find((v: any) => v.identifier === val || String(v.id) === val);
+                        if (found) {
+                          setActiveVehicle(found);
+                        } else {
+                          setActiveVehicle({ identifier: val, vehicle_id: val });
+                        }
+                      }
+                    }}
+                    className="w-full bg-surface-container-highest border border-outline-variant/30 text-white rounded-xl p-3 text-xs font-mono focus:border-secondary focus:outline-none"
+                  >
+                    <option value="">-- All Fleet / Generic Corridor --</option>
+                    {activeVehicle && (
+                      <option value={activeVehicle.identifier || activeVehicle.vehicle_id}>
+                        🚌 BUS-{activeVehicle.vehicle_id || activeVehicle.identifier} ({activeVehicle.route_name || 'Active Bus'})
+                      </option>
+                    )}
+                    {scenarios.vehicles && scenarios.vehicles.map((v: any) => (
+                      <option key={v.id || v.identifier} value={v.identifier}>
+                        🚌 BUS-{v.identifier} ({v.route_name || `Route ${v.route_id || ''}`})
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
                 {/* Blocked Road Segment Selector */}
                 <div className="space-y-2 mb-4">

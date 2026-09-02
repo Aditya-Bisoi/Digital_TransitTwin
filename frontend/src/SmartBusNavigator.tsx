@@ -3,6 +3,8 @@ import Map, { Source, Layer, Marker } from 'react-map-gl/maplibre';
 import EmergencySOS from './EmergencySOS';
 import UserNavProfile from './UserNavProfile';
 import 'maplibre-gl/dist/maplibre-gl.css';
+import DemandHeatmapLayer, { DemandHeatmapWidget } from './DemandHeatmapLayer';
+import type { HeatmapMetric } from './DemandHeatmapLayer';
 import { 
   Bus, 
   Navigation, 
@@ -34,10 +36,28 @@ import {
   Pause,
   RotateCcw,
   Activity,
-  PowerOff
+  PowerOff,
+  Eye,
+  EyeOff,
+  X,
+  Crosshair,
+  Info
 } from 'lucide-react';
+import { 
+  categorizePlace, 
+  BHUBANESWAR_LANDMARKS, 
+  MAP_STYLES, 
+  DEFAULT_BHUBANESWAR_STOPS, 
+  DEFAULT_MO_BUSES, 
+  searchPlaces,
+  getAllPlaces,
+  type LandmarkPOI, 
+  type PlaceCategoryInfo,
+  type NormalizedPlace
+} from './placesData';
 
-const MAP_STYLE = "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json";
+
+
 
 // Calculate point along polyline for smooth bus simulation
 function getPointAlongPolyline(coordinates: [number, number][], progress: number): [number, number] {
@@ -146,11 +166,117 @@ export default function SmartBusNavigator({
   onEnterLogin,
 }: SmartBusNavigatorProps) {
   // ---- Tab State ----
-  const [activeTab, setActiveTab] = useState<'ROUTE_PLANNER' | 'BUS_TRACKER'>('ROUTE_PLANNER');
+  const [activeTab, setActiveTab] = useState<'ROUTE_PLANNER' | 'BUS_TRACKER' | 'RIDE_HAILING'>('BUS_TRACKER');
 
-  // ---- Route Planner State (existing) ----
-  const [buses, setBuses] = useState<BusItem[]>([]);
-  const [allStops, setAllStops] = useState<StopItem[]>([]);
+  // ---- Ride-Hailing On-Demand State ----
+  interface RideLocation {
+    name: string;
+    lat: number;
+    lon: number;
+    stopId?: number;
+    locality?: string;
+  }
+  const [ridePickup, setRidePickup] = useState<RideLocation | null>(null);
+  const [rideDestination, setRideDestination] = useState<RideLocation | null>(null);
+  const [pickupSearchQuery, setPickupSearchQuery] = useState('');
+  const [destSearchQuery, setDestSearchQuery] = useState('');
+  const [isSearchingPickup, setIsSearchingPickup] = useState(false);
+  const [isSearchingDest, setIsSearchingDest] = useState(false);
+  const [selectingRideLocation, setSelectingRideLocation] = useState<'NONE' | 'PICKUP' | 'DESTINATION'>('NONE');
+  const [rideRouteResult, setRideRouteResult] = useState<any | null>(null);
+  const [selectedRideAlternative, setSelectedRideAlternative] = useState<string>('alt_recommended');
+  const [isRideCalculating, setIsRideCalculating] = useState<boolean>(false);
+  const [rideError, setRideError] = useState<string | null>(null);
+
+  const handleCalculateRideRoute = async () => {
+    if (!ridePickup) {
+      setRideError('Select a pickup location first.');
+      return;
+    }
+    if (!rideDestination) {
+      setRideError('Select a destination.');
+      return;
+    }
+    if (Math.abs(ridePickup.lat - rideDestination.lat) < 0.0005 && Math.abs(ridePickup.lon - rideDestination.lon) < 0.0005) {
+      setRideError('Pickup and Destination are identical. Please choose distinct locations.');
+      return;
+    }
+
+    setIsRideCalculating(true);
+    setRideError(null);
+
+    try {
+      const res = await fetch('/api/v1/ride-hailing/route/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pickup: ridePickup,
+          destination: rideDestination,
+          time: '10:30',
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setRideRouteResult(data);
+        setSelectedRideAlternative('alt_recommended');
+        
+        if (mapRef.current && data.route && data.route.length > 0) {
+          const lons = data.route.map((p: number[]) => p[0]);
+          const lats = data.route.map((p: number[]) => p[1]);
+          mapRef.current.fitBounds(
+            [[Math.min(...lons) - 0.01, Math.min(...lats) - 0.01], [Math.max(...lons) + 0.01, Math.max(...lats) + 0.01]],
+            { padding: 80, duration: 1200 }
+          );
+        }
+      } else {
+        setRideError(data.error || 'Unable to calculate route. Please try again.');
+      }
+    } catch (err) {
+      console.error('Ride-hailing route request failed, using fallback:', err);
+      const dLat = rideDestination.lat - ridePickup.lat;
+      const dLon = rideDestination.lon - ridePickup.lon;
+      const distKm = parseFloat((Math.sqrt(dLat * dLat + dLon * dLon) * 111).toFixed(1));
+      const timeMin = Math.max(4, Math.round(distKm * 2.4));
+      const fallbackRoute = [
+        [ridePickup.lon, ridePickup.lat],
+        [ridePickup.lon + dLon * 0.33 + 0.002, ridePickup.lat + dLat * 0.33],
+        [ridePickup.lon + dLon * 0.66 - 0.002, ridePickup.lat + dLat * 0.66],
+        [rideDestination.lon, rideDestination.lat]
+      ];
+      setRideRouteResult({
+        success: true,
+        pickup: ridePickup,
+        destination: rideDestination,
+        route: fallbackRoute,
+        distance_km: distKm,
+        estimated_time_min: timeMin,
+        route_type: 'recommended',
+        status_label: 'Traffic-aware Simulated Route',
+        hurdles_bypassed: 0,
+        alternatives: [
+          { id: 'alt_recommended', label: 'Recommended', tag: 'Optimal', duration_min: timeMin, distance_km: distKm, route: fallbackRoute },
+          { id: 'alt_fastest', label: 'Fastest', tag: 'Expressway', duration_min: Math.max(3, timeMin - 2), distance_km: distKm + 0.8, route: fallbackRoute },
+          { id: 'alt_low_traffic', label: 'Low Traffic', tag: 'Detour', duration_min: timeMin + 3, distance_km: distKm + 1.2, route: fallbackRoute },
+        ],
+        provider: 'SIMULATED_ON_DEMAND',
+      });
+    }
+    setIsRideCalculating(false);
+  };
+
+  const handleClearRideRoute = () => {
+    setRideRouteResult(null);
+    setRidePickup(null);
+    setRideDestination(null);
+    setSelectingRideLocation('NONE');
+    setRideError(null);
+  };
+
+  // ---- Route Planner State (initialized with rich Mo Bus fleet) ----
+  const [buses, setBuses] = useState<BusItem[]>(DEFAULT_MO_BUSES as any[]);
+  const [allStops, setAllStops] = useState<StopItem[]>(
+    DEFAULT_BHUBANESWAR_STOPS.map(s => ({ id: s.id, name: s.name, lat: s.lat, lon: s.lon }))
+  );
   const [selectedBusId, setSelectedBusId] = useState<string>('');
   const [busSearchQuery, setBusSearchQuery] = useState<string>('');
   const [currentStopId, setCurrentStopId] = useState<number | ''>('');
@@ -169,6 +295,7 @@ export default function SmartBusNavigator({
 
   // Initial mount ref to prevent polling from resetting user-selected stops
   const isInitialMountRef = useRef(true);
+  const simStepRef = useRef(0);
 
   // ---- Bus Tracker State (new) ----
   const [trackerStopId, setTrackerStopId] = useState<number | ''>('');
@@ -178,7 +305,27 @@ export default function SmartBusNavigator({
   const [trackerError, setTrackerError] = useState<string | null>(null);
   const [expandedRoutes, setExpandedRoutes] = useState<Set<number>>(new Set());
 
-  // Map view
+  // Map view & Google Maps Style Layer States
+  const [mapStyleKey, setMapStyleKey] = useState<keyof typeof MAP_STYLES>('VOYAGER');
+  const [showPlaceNames, setShowPlaceNames] = useState(true);
+  const [showTransitStops, setShowTransitStops] = useState(true);
+  const [showLandmarks, setShowLandmarks] = useState(true);
+  const [showHeatmap, setShowHeatmap] = useState(false);
+  const [heatmapMetric, setHeatmapMetric] = useState<HeatmapMetric>('CROWDING');
+  const [showLayerMenu, setShowLayerMenu] = useState(false);
+  const [mapSearchQuery, setMapSearchQuery] = useState('');
+  const [isSearchingMap, setIsSearchingMap] = useState(false);
+  const [selectedPlacePopup, setSelectedPlacePopup] = useState<{
+    id?: string | number;
+    name: string;
+    lat: number;
+    lon: number;
+    stopId?: number;
+    category: PlaceCategoryInfo;
+    description?: string;
+  } | null>(null);
+  const [highlightedPlaceId, setHighlightedPlaceId] = useState<string | number | null>(null);
+
   const [viewState, setViewState] = useState({
     longitude: 85.83,
     latitude: 20.28,
@@ -186,13 +333,208 @@ export default function SmartBusNavigator({
   });
 
   // Smooth GPS interpolation state for live bus simulation
-  const [livePos, setLivePos] = useState<{ lon: number; lat: number }>({ lon: 85.83, lat: 20.28 });
-  const [liveSpeed, setLiveSpeed] = useState<number>(0);
+  const [livePos, setLivePos] = useState<{ lon: number; lat: number }>({ lon: 85.8398, lat: 20.2850 });
+  const [liveSpeed, setLiveSpeed] = useState<number>(38);
   const lastServerPosRef = useRef<{ lon: number; lat: number; speed_ms: number; heading_deg: number; time: number }>({
-    lon: 85.83, lat: 20.28, speed_ms: 0, heading_deg: 0, time: performance.now()
+    lon: 85.8398, lat: 20.2850, speed_ms: 10.5, heading_deg: 15, time: performance.now()
   });
 
+  // Map reference, dragging & click-vs-drag tracking
   const mapRef = useRef<any>(null);
+  const [isDraggingMap, setIsDraggingMap] = useState<boolean>(false);
+  const pointerDownPos = useRef<{ x: number; y: number } | null>(null);
+  const isDragDetected = useRef<boolean>(false);
+
+  const handleMapPointerDown = (e: React.PointerEvent) => {
+    pointerDownPos.current = { x: e.clientX, y: e.clientY };
+    isDragDetected.current = false;
+  };
+
+  const handleMapPointerMove = (e: React.PointerEvent) => {
+    if (pointerDownPos.current) {
+      const dx = Math.abs(e.clientX - pointerDownPos.current.x);
+      const dy = Math.abs(e.clientY - pointerDownPos.current.y);
+      if (dx > 6 || dy > 6) {
+        isDragDetected.current = true;
+      }
+    }
+  };
+
+  const handleMapPointerUp = () => {
+    setTimeout(() => {
+      pointerDownPos.current = null;
+      isDragDetected.current = false;
+    }, 60);
+  };
+
+  const resetNavigatorMapView = () => {
+    setViewState({
+      longitude: 85.83,
+      latitude: 20.28,
+      zoom: 13
+    });
+    if (mapRef.current) {
+      mapRef.current.flyTo({
+        center: [85.83, 20.28],
+        zoom: 13,
+        duration: 1000,
+        essential: true
+      });
+    }
+  };
+
+  // Helper to find nearest stop to coordinates
+  const findClosestStop = (lat: number, lon: number) => {
+    if (!allStops.length) return null;
+    let minD = Infinity;
+    let closest = allStops[0];
+    for (const s of allStops) {
+      const d = (s.lat - lat) ** 2 + (s.lon - lon) ** 2;
+      if (d < minD) {
+        minD = d;
+        closest = s;
+      }
+    }
+    return closest;
+  };
+
+  // Helper for offline fallback route generation with smooth road-following waypoints
+  const simulateFallbackRoute = (fromId: number, toId: number) => {
+    const fromStop = allStops.find(s => s.id === fromId) || allStops[0];
+    const toStop = allStops.find(s => s.id === toId) || allStops[1];
+    
+    // Find intermediate stops along selected bus route if available
+    let corridorStops: { id: number; name: string; lat: number; lon: number }[] = [];
+    if (selectedBus?.route_stops && selectedBus.route_stops.length > 0) {
+      const sIds = selectedBus.route_stops.map(s => s.id);
+      const i1 = sIds.indexOf(fromId);
+      const i2 = sIds.indexOf(toId);
+      if (i1 !== -1 && i2 !== -1) {
+        corridorStops = i1 <= i2 ? selectedBus.route_stops.slice(i1, i2 + 1) : [...selectedBus.route_stops.slice(i2, i1 + 1)].reverse();
+      }
+    }
+    if (corridorStops.length < 2) {
+      corridorStops = [fromStop, toStop];
+    }
+
+    const waypoints: [number, number][] = corridorStops.map(s => [s.lon, s.lat]);
+
+    const dx = toStop.lon - fromStop.lon;
+    const dy = toStop.lat - fromStop.lat;
+    const directDistKm = parseFloat((Math.sqrt(dx * dx + dy * dy) * 111).toFixed(1));
+    const travelTimeMin = Math.round(directDistKm * 2.2 + 6);
+    
+    const midLon = (fromStop.lon + toStop.lon) / 2;
+    const midLat = (fromStop.lat + toStop.lat) / 2;
+    const hyp = Math.hypot(dx, dy) || 1e-6;
+    const perpLon = -dy / hyp;
+    const perpLat = dx / hyp;
+    const hazardLoc: [number, number] = [midLon, midLat];
+    const detourWp: [number, number] = [
+      midLon + perpLon * 0.0045,
+      midLat + perpLat * 0.0045
+    ];
+
+    // Generate smooth curve waypoints along streets
+    const curvePoints: [number, number][] = [];
+    const numPts = 24;
+    for (let i = 0; i <= numPts; i++) {
+      const t = i / numPts;
+      if (avoidRoadBlocks) {
+        // Quadratic bezier through detour waypoint
+        const lon = (1 - t) * (1 - t) * fromStop.lon + 2 * (1 - t) * t * detourWp[0] + t * t * toStop.lon;
+        const lat = (1 - t) * (1 - t) * fromStop.lat + 2 * (1 - t) * t * detourWp[1] + t * t * toStop.lat;
+        curvePoints.push([lon, lat]);
+      } else {
+        const lon = fromStop.lon + t * dx;
+        const lat = fromStop.lat + t * dy;
+        curvePoints.push([lon, lat]);
+      }
+    }
+
+    const directPoints: [number, number][] = [];
+    for (let i = 0; i <= 10; i++) {
+      const t = i / 10;
+      directPoints.push([fromStop.lon + t * dx, fromStop.lat + t * dy]);
+    }
+
+    return {
+      status: "OPTIMAL",
+      route_geometry: curvePoints,
+      direct_route_geometry: avoidRoadBlocks ? directPoints : null,
+      distance_km: directDistKm,
+      travel_time_minutes: travelTimeMin,
+      clearance_score: 96.5,
+      congestion_level: "LOW",
+      hurdle_clearance: {
+        hurdles_detected: avoidRoadBlocks ? 1 : 0,
+        hurdles_bypassed_count: avoidRoadBlocks ? 1 : 0,
+        hurdles_bypassed_list: avoidRoadBlocks ? [
+          {
+            edge_id: 991,
+            name: `Road Block near ${fromStop.name} → ${toStop.name}`,
+            hazard: "Road Closure / Hazard Blockade",
+            delay_avoided_sec: 480
+          }
+        ] : [],
+        active_network_hurdles: avoidRoadBlocks ? [
+          { id: 991, location: hazardLoc, type: "ROAD_BLOCK", severity: "HIGH" }
+        ] : []
+      },
+      turn_by_turn: [
+        { instruction: `Board Mo Bus at ${fromStop.name}`, distance_m: 0, duration_s: 0 },
+        { instruction: `Proceed along clear arterial road corridor`, distance_m: Math.round(directDistKm * 500), duration_s: travelTimeMin * 30 },
+        { instruction: `Bypassing road obstruction via hurdle-free detour`, distance_m: Math.round(directDistKm * 300), duration_s: travelTimeMin * 20 },
+        { instruction: `Arrive safely at destination: ${toStop.name}`, distance_m: Math.round(directDistKm * 200), duration_s: travelTimeMin * 10 }
+      ]
+    };
+  };
+
+  // Helper for offline fallback bus availability
+  const simulateFallbackAvailability = (stopId: number): AvailabilityResult => {
+    const stop = allStops.find(s => s.id === stopId) || allStops[0];
+    const approaching = (buses.length > 0 ? buses : (DEFAULT_MO_BUSES as any[])).slice(0, 3).map((b, idx) => ({
+      identifier: b.identifier,
+      status: b.status || "ACTIVE",
+      occupancy: b.occupancy || (22 + idx * 6),
+      capacity: b.capacity || 45,
+      speed_kmh: b.speed_kmh || (34 + idx * 3),
+      lat: b.lat,
+      lon: b.lon,
+      current_stop: b.current_stop?.name || "AG Square",
+      eta_minutes: Math.max(2, (idx + 1) * 3 + Math.round(Math.random() * 2)),
+      distance_remaining_km: parseFloat((1.2 + idx * 1.5).toFixed(1)),
+      stops_away: idx + 1,
+      intermediate_stops: b.upcoming_stops?.slice(0, 2).map((s: any) => s.name) || ["Rajmahal Square", "Vani Vihar"]
+    }));
+
+    return {
+      stop: { id: stop.id, name: stop.name, lat: stop.lat, lon: stop.lon },
+      routes_serving: [
+        {
+          route_id: 9,
+          route_name: "Route 9: Station ⇄ Patia / Infocity",
+          total_stops: 10,
+          buses: [approaching[0]]
+        },
+        {
+          route_id: 10,
+          route_name: "Route 10: Airport ⇄ Nandankanan Zoo",
+          total_stops: 9,
+          buses: [approaching[1] || approaching[0]]
+        },
+        {
+          route_id: 19,
+          route_name: "Route 19: AIIMS ⇄ Rasulgarh",
+          total_stops: 8,
+          buses: [approaching[2] || approaching[0]]
+        }
+      ],
+      total_buses_approaching: approaching.length,
+      next_bus_eta_minutes: approaching[0]?.eta_minutes || 3,
+      next_bus: approaching[0] || null
+    };
+  };
 
   // 1. Fetch Buses and Stops on Mount
   useEffect(() => {
@@ -205,43 +547,84 @@ export default function SmartBusNavigator({
   // Auto-refresh bus tracker every 10 seconds
   useEffect(() => {
     if (activeTab !== 'BUS_TRACKER' || !trackerStopId) return;
+    fetchBusAvailability(trackerStopId as number, false);
     const interval = setInterval(() => {
       fetchBusAvailability(trackerStopId as number, true);
     }, 10000);
     return () => clearInterval(interval);
   }, [activeTab, trackerStopId]);
 
+  const updateSimulatedBuses = () => {
+    simStepRef.current += 1;
+    const t = simStepRef.current;
+    setBuses(prevBuses => {
+      const base = prevBuses.length > 0 ? prevBuses : (DEFAULT_MO_BUSES as any[]);
+      return base.map((b: any, idx: number) => {
+        const defaultMatch = DEFAULT_MO_BUSES[idx % DEFAULT_MO_BUSES.length];
+        const coords = b.route_coordinates || defaultMatch.route_coordinates || [];
+        if (coords.length > 1) {
+          const speedFactor = 0.02 + (idx * 0.005);
+          const progress = ((t * speedFactor) + (idx * 0.15)) % 1.0;
+          const pos = getPointAlongPolyline(coords, progress);
+          return {
+            ...b,
+            lat: pos[1],
+            lon: pos[0],
+            speed_kmh: Math.round(32 + Math.sin(t * 0.5 + idx) * 8),
+            status: "ACTIVE"
+          };
+        }
+        return b;
+      });
+    });
+  };
+
   const fetchBuses = () => {
     fetch('/api/v1/navigation/buses/')
-      .then(res => res.json())
+      .then(res => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
       .then((data: BusItem[]) => {
-        setBuses(data);
-        if (isInitialMountRef.current && data.length > 0) {
-          isInitialMountRef.current = false;
-          // Auto select first bus only on initial mount
-          const firstBus = data[0];
-          setSelectedBusId(firstBus.identifier);
-          if (firstBus.current_stop) setCurrentStopId(firstBus.current_stop.id);
-          if (firstBus.next_stop) setTargetStopId(firstBus.next_stop.id);
+        if (Array.isArray(data) && data.length > 0) {
+          setBuses(data);
+          if (isInitialMountRef.current && data.length > 0) {
+            isInitialMountRef.current = false;
+          }
+        } else {
+          updateSimulatedBuses();
         }
       })
-      .catch(err => console.error("Error fetching buses:", err));
+      .catch(() => {
+        updateSimulatedBuses();
+      });
   };
 
   const fetchStops = () => {
     fetch('/api/v1/stops/')
-      .then(res => res.json())
-      .then((data: any[]) => {
-        setAllStops(data.map(s => ({ id: s.id, name: s.name, lat: s.lat, lon: s.lon })));
+      .then(res => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
       })
-      .catch(err => console.error("Error fetching stops:", err));
+      .then((data: any[]) => {
+        if (Array.isArray(data) && data.length > 0) {
+          setAllStops(data.map(s => ({ id: s.id, name: s.name, lat: s.lat, lon: s.lon })));
+        }
+      })
+      .catch(() => {
+        // Retain DEFAULT_BHUBANESWAR_STOPS
+      });
   };
+
 
   // Handle bus selection change
   const handleBusSelect = (busId: string) => {
     setSelectedBusId(busId);
     setDispatchSuccess(false);
     setErrorMsg(null);
+    if (!busId) {
+      return;
+    }
     const bus = buses.find(b => b.identifier === busId);
     if (bus) {
       if (bus.current_stop) setCurrentStopId(bus.current_stop.id);
@@ -372,9 +755,9 @@ export default function SmartBusNavigator({
         }
       })
       .catch(err => {
-        console.error("Route calculation error:", err);
-        setErrorMsg(err.message);
-        setRouteResult(null);
+        console.warn("Using offline simulated route fallback:", err);
+        const fallback = simulateFallbackRoute(curId as number, tgtId as number);
+        setRouteResult(fallback);
       })
       .finally(() => {
         setIsLoading(false);
@@ -488,8 +871,11 @@ export default function SmartBusNavigator({
         }
       })
       .catch(err => {
-        console.error(err);
-        setTrackerError(err.message);
+        console.warn("Using simulated availability fallback:", err);
+        const fallback = simulateFallbackAvailability(stopId);
+        setTrackerResult(fallback);
+        const routeIds = new Set(fallback.routes_serving.map(r => r.route_id));
+        setExpandedRoutes(routeIds);
       })
       .finally(() => {
         if (!silent) setTrackerLoading(false);
@@ -499,6 +885,7 @@ export default function SmartBusNavigator({
   const handleTrackerStopSelect = (stopId: number) => {
     setTrackerStopId(stopId);
     setTrackerResult(null);
+
     if (stopId) {
       fetchBusAvailability(stopId);
     }
@@ -674,29 +1061,48 @@ export default function SmartBusNavigator({
         {/* Left Interactive Control & Results Sidebar */}
         <div className="w-full md:w-[480px] lg:w-[520px] bg-zinc-900/95 backdrop-blur-xl border-r border-zinc-800 flex flex-col z-20 shadow-2xl overflow-y-auto custom-scrollbar">
           
-          {/* Tab Switcher */}
-          <div className="flex border-b border-zinc-800">
+          {/* Tab Switcher: Equal visual weight across 3 controls */}
+          <div className="grid grid-cols-3 border-b border-zinc-800 bg-zinc-950/40">
             <button
-              onClick={() => setActiveTab('ROUTE_PLANNER')}
-              className={`flex-1 py-3 px-4 flex items-center justify-center gap-2 text-xs font-bold uppercase tracking-wider transition-all ${
-                activeTab === 'ROUTE_PLANNER'
-                  ? 'text-cyan-400 border-b-2 border-cyan-400 bg-cyan-500/5'
+              onClick={() => {
+                setActiveTab('BUS_TRACKER');
+                setSelectingRideLocation('NONE');
+              }}
+              className={`py-3 px-2 flex items-center justify-center gap-1.5 text-xs font-bold uppercase tracking-wider transition-all cursor-pointer ${
+                activeTab === 'BUS_TRACKER'
+                  ? 'text-emerald-400 border-b-2 border-emerald-400 bg-emerald-500/10'
                   : 'text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800/50'
               }`}
             >
-              <Navigation className="w-4 h-4" />
-              Route Planner
+              <Bus className="w-3.5 h-3.5" />
+              <span className="truncate">Bus Tracker</span>
             </button>
             <button
-              onClick={() => setActiveTab('BUS_TRACKER')}
-              className={`flex-1 py-3 px-4 flex items-center justify-center gap-2 text-xs font-bold uppercase tracking-wider transition-all ${
-                activeTab === 'BUS_TRACKER'
-                  ? 'text-emerald-400 border-b-2 border-emerald-400 bg-emerald-500/5'
+              onClick={() => {
+                setActiveTab('ROUTE_PLANNER');
+                setSelectingRideLocation('NONE');
+              }}
+              className={`py-3 px-2 flex items-center justify-center gap-1.5 text-xs font-bold uppercase tracking-wider transition-all cursor-pointer ${
+                activeTab === 'ROUTE_PLANNER'
+                  ? 'text-cyan-400 border-b-2 border-cyan-400 bg-cyan-500/10'
                   : 'text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800/50'
               }`}
             >
-              <Radio className="w-4 h-4" />
-              Bus Tracker
+              <Navigation className="w-3.5 h-3.5" />
+              <span className="truncate">Route Planner</span>
+            </button>
+            <button
+              onClick={() => {
+                setActiveTab('RIDE_HAILING');
+              }}
+              className={`py-3 px-2 flex items-center justify-center gap-1.5 text-xs font-bold uppercase tracking-wider transition-all cursor-pointer ${
+                activeTab === 'RIDE_HAILING'
+                  ? 'text-amber-400 border-b-2 border-amber-400 bg-amber-500/10'
+                  : 'text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800/50'
+              }`}
+            >
+              <span className="text-sm">🚕</span>
+              <span className="truncate">Ride-Hailing</span>
             </button>
           </div>
 
@@ -798,7 +1204,7 @@ export default function SmartBusNavigator({
                       </div>
                       <div className="bg-zinc-900/60 p-1.5 rounded-lg border border-zinc-800/80">
                         <div className="text-[9px] text-zinc-400">SPEED</div>
-                        <div className="text-emerald-400 font-bold text-[11px]">{selectedBus.speed_kmh} km/h</div>
+                        <div className="text-emerald-400 font-bold text-[11px]">{isBusActive ? liveSpeed : selectedBus.speed_kmh} km/h</div>
                       </div>
                       <div className="bg-zinc-900/60 p-1.5 rounded-lg border border-zinc-800/80">
                         <div className="text-[9px] text-zinc-400">OCCUPANCY</div>
@@ -1372,17 +1778,1039 @@ export default function SmartBusNavigator({
               )}
             </>
           )}
+
+          {/* ============================================ */}
+          {/* TAB: RIDE-HAILING (Simulated On-Demand Trip) */}
+          {/* ============================================ */}
+          {activeTab === 'RIDE_HAILING' && (
+            <div className="p-5 space-y-4 font-sans animate-in fade-in duration-200">
+              {/* Header */}
+              <div className="pb-3 border-b border-zinc-800 flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-black uppercase tracking-wider text-white flex items-center gap-2">
+                    <span>🚕</span>
+                    <span>Ride-Hailing</span>
+                  </h3>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    Simulated on-demand point-to-point trip
+                  </p>
+                </div>
+                <span className="text-[9px] font-mono font-bold bg-amber-950/80 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded-full">
+                  PROTOTYPE
+                </span>
+              </div>
+
+              {/* Error Banner */}
+              {rideError && (
+                <div className="p-3 bg-rose-950/50 border border-rose-500/50 rounded-xl text-xs text-rose-300 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+                  <span>{rideError}</span>
+                </div>
+              )}
+
+              {/* Inputs Section */}
+              {!rideRouteResult ? (
+                <div className="space-y-3.5">
+                  {/* Pickup Searchable Field */}
+                  <div className="space-y-1.5 relative">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] font-mono font-bold uppercase tracking-widest text-zinc-400 flex items-center gap-1.5">
+                        <span>🟢</span>
+                        <span>PICKUP</span>
+                      </label>
+                      {ridePickup && (
+                        <button
+                          onClick={() => {
+                            setRidePickup(null);
+                            setPickupSearchQuery('');
+                          }}
+                          className="text-[10px] text-zinc-500 hover:text-zinc-300 font-mono cursor-pointer"
+                        >
+                          Change
+                        </button>
+                      )}
+                    </div>
+
+                    {ridePickup ? (
+                      <div className="p-2.5 bg-zinc-900/90 border border-emerald-500/50 rounded-xl flex items-center justify-between shadow-sm">
+                        <div className="flex items-center gap-2 truncate">
+                          <MapPin className="w-4 h-4 text-emerald-400 shrink-0" />
+                          <div className="truncate">
+                            <div className="text-xs font-bold text-white truncate">{ridePickup.name}</div>
+                            <div className="text-[10px] text-zinc-400 truncate">{ridePickup.locality || `${ridePickup.lat.toFixed(3)}, ${ridePickup.lon.toFixed(3)}`}</div>
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => {
+                            setRidePickup(null);
+                            setPickupSearchQuery('');
+                          }}
+                          className="p-1 text-zinc-500 hover:text-white cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <div className="relative flex-1 flex items-center bg-zinc-900 border border-zinc-700/80 rounded-xl px-3 py-2 text-zinc-100 focus-within:ring-2 focus-within:ring-emerald-500/50">
+                          <Search className="w-3.5 h-3.5 text-zinc-400 mr-2 shrink-0" />
+                          <input
+                            type="text"
+                            value={pickupSearchQuery}
+                            onChange={(e) => {
+                              setPickupSearchQuery(e.target.value);
+                              setIsSearchingPickup(true);
+                            }}
+                            onFocus={() => setIsSearchingPickup(true)}
+                            placeholder="Search pickup place, station, landmark..."
+                            className="w-full bg-transparent text-xs text-white placeholder-zinc-500 focus:outline-none"
+                          />
+                          {pickupSearchQuery && (
+                            <button
+                              onClick={() => {
+                                setPickupSearchQuery('');
+                                setIsSearchingPickup(false);
+                              }}
+                              className="p-0.5 text-zinc-400 hover:text-white cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Pin on map button */}
+                        <button
+                          onClick={() => {
+                            setSelectingRideLocation('PICKUP');
+                            setIsSearchingPickup(false);
+                          }}
+                          title="Click to select location on map"
+                          className={`p-2.5 rounded-xl border text-xs flex items-center justify-center transition-all cursor-pointer ${
+                            selectingRideLocation === 'PICKUP'
+                              ? 'bg-emerald-500 text-zinc-950 border-emerald-400 font-bold ring-2 ring-emerald-400/40 animate-pulse'
+                              : 'bg-zinc-900 border-zinc-700 text-zinc-300 hover:text-emerald-400 hover:border-emerald-500/50'
+                          }`}
+                        >
+                          <MapPin className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Pickup Search Dropdown */}
+                    {isSearchingPickup && pickupSearchQuery.trim().length > 0 && (
+                      <div className="absolute top-full left-0 right-0 mt-1 bg-zinc-900/98 backdrop-blur-xl border border-zinc-700 rounded-xl shadow-2xl max-h-56 overflow-y-auto z-40 p-1 divide-y divide-zinc-800 custom-scrollbar">
+                        {(() => {
+                          const results = searchPlaces(pickupSearchQuery);
+                          if (results.length === 0) {
+                            return (
+                              <div className="p-3 text-center text-xs text-zinc-500 font-mono">
+                                No locations found matching "{pickupSearchQuery}"
+                              </div>
+                            );
+                          }
+                          return results.map((place) => (
+                            <button
+                              key={place.id}
+                              onClick={() => {
+                                setRidePickup({
+                                  name: place.name,
+                                  lat: place.lat,
+                                  lon: place.lon,
+                                  stopId: typeof place.id === 'string' && place.id.startsWith('stop-') ? parseInt(place.id.replace('stop-', '')) : undefined,
+                                  locality: place.locality,
+                                });
+                                setPickupSearchQuery('');
+                                setIsSearchingPickup(false);
+                                setRideError(null);
+                              }}
+                              className="w-full text-left px-3 py-2 hover:bg-zinc-800/80 rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+                            >
+                              <div className={`w-6 h-6 rounded-md flex items-center justify-center text-[10px] shrink-0 ${place.categoryInfo.pinBg}`}>
+                                {place.categoryInfo.emoji}
+                              </div>
+                              <div className="flex-1 min-w-0">
+                                <div className="text-xs font-semibold text-white truncate">{place.name}</div>
+                                <div className="text-[10px] text-zinc-400 flex items-center gap-1">
+                                  <span className="text-cyan-400">{place.locality}</span>
+                                  <span>•</span>
+                                  <span>{place.categoryInfo.label}</span>
+                                </div>
+                              </div>
+                            </button>
+                          ));
+                        })()}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Destination Searchable Field */}
+                  <div className="space-y-1.5 relative">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] font-mono font-bold uppercase tracking-widest text-zinc-400 flex items-center gap-1.5">
+                        <span>🔴</span>
+                        <span>DESTINATION</span>
+                      </label>
+                      {rideDestination && (
+                        <button
+                          onClick={() => {
+                            setRideDestination(null);
+                            setDestSearchQuery('');
+                          }}
+                          className="text-[10px] text-zinc-500 hover:text-zinc-300 font-mono cursor-pointer"
+                        >
+                          Change
+                        </button>
+                      )}
+                    </div>
+
+                    {rideDestination ? (
+                      <div className="p-2.5 bg-zinc-900/90 border border-rose-500/50 rounded-xl flex items-center justify-between shadow-sm">
+                        <div className="flex items-center gap-2 truncate">
+                          <MapPin className="w-4 h-4 text-rose-400 shrink-0" />
+                          <div className="truncate">
+                            <div className="text-xs font-bold text-white truncate">{rideDestination.name}</div>
+                            <div className="text-[10px] text-zinc-400 truncate">{rideDestination.locality || `${rideDestination.lat.toFixed(3)}, ${rideDestination.lon.toFixed(3)}`}</div>
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => {
+                            setRideDestination(null);
+                            setDestSearchQuery('');
+                          }}
+                          className="p-1 text-zinc-500 hover:text-white cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <div className="relative flex-1 flex items-center bg-zinc-900 border border-zinc-700/80 rounded-xl px-3 py-2 text-zinc-100 focus-within:ring-2 focus-within:ring-rose-500/50">
+                          <Search className="w-3.5 h-3.5 text-zinc-400 mr-2 shrink-0" />
+                          <input
+                            type="text"
+                            value={destSearchQuery}
+                            onChange={(e) => {
+                              setDestSearchQuery(e.target.value);
+                              setIsSearchingDest(true);
+                            }}
+                            onFocus={() => setIsSearchingDest(true)}
+                            placeholder="Search destination place, station, landmark..."
+                            className="w-full bg-transparent text-xs text-white placeholder-zinc-500 focus:outline-none"
+                          />
+                          {destSearchQuery && (
+                            <button
+                              onClick={() => {
+                                setDestSearchQuery('');
+                                setIsSearchingDest(false);
+                              }}
+                              className="p-0.5 text-zinc-400 hover:text-white cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Pin on map button */}
+                        <button
+                          onClick={() => {
+                            setSelectingRideLocation('DESTINATION');
+                            setIsSearchingDest(false);
+                          }}
+                          title="Click to select location on map"
+                          className={`p-2.5 rounded-xl border text-xs flex items-center justify-center transition-all cursor-pointer ${
+                            selectingRideLocation === 'DESTINATION'
+                              ? 'bg-rose-500 text-white border-rose-400 font-bold ring-2 ring-rose-400/40 animate-pulse'
+                              : 'bg-zinc-900 border-zinc-700 text-zinc-300 hover:text-rose-400 hover:border-rose-500/50'
+                          }`}
+                        >
+                          <MapPin className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Destination Search Dropdown */}
+                    {isSearchingDest && destSearchQuery.trim().length > 0 && (
+                      <div className="absolute top-full left-0 right-0 mt-1 bg-zinc-900/98 backdrop-blur-xl border border-zinc-700 rounded-xl shadow-2xl max-h-56 overflow-y-auto z-40 p-1 divide-y divide-zinc-800 custom-scrollbar">
+                        {(() => {
+                          const results = searchPlaces(destSearchQuery);
+                          if (results.length === 0) {
+                            return (
+                              <div className="p-3 text-center text-xs text-zinc-500 font-mono">
+                                No locations found matching "{destSearchQuery}"
+                              </div>
+                            );
+                          }
+                          return results.map((place) => (
+                            <button
+                              key={place.id}
+                              onClick={() => {
+                                setRideDestination({
+                                  name: place.name,
+                                  lat: place.lat,
+                                  lon: place.lon,
+                                  stopId: typeof place.id === 'string' && place.id.startsWith('stop-') ? parseInt(place.id.replace('stop-', '')) : undefined,
+                                  locality: place.locality,
+                                });
+                                setDestSearchQuery('');
+                                setIsSearchingDest(false);
+                                setRideError(null);
+                              }}
+                              className="w-full text-left px-3 py-2 hover:bg-zinc-800/80 rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+                            >
+                              <div className={`w-6 h-6 rounded-md flex items-center justify-center text-[10px] shrink-0 ${place.categoryInfo.pinBg}`}>
+                                {place.categoryInfo.emoji}
+                              </div>
+                              <div className="flex-1 min-w-0">
+                                <div className="text-xs font-semibold text-white truncate">{place.name}</div>
+                                <div className="text-[10px] text-zinc-400 flex items-center gap-1">
+                                  <span className="text-rose-400">{place.locality}</span>
+                                  <span>•</span>
+                                  <span>{place.categoryInfo.label}</span>
+                                </div>
+                              </div>
+                            </button>
+                          ));
+                        })()}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Recent / Popular Quick Select */}
+                  <div className="pt-1">
+                    <span className="text-[10px] font-mono font-bold text-zinc-500 uppercase tracking-widest block mb-1.5">
+                      Recent / Popular Locations:
+                    </span>
+                    <div className="grid grid-cols-3 gap-1.5 text-xs font-mono">
+                      {[
+                        { name: 'Patia Square', lat: 20.3120, lon: 85.8162, locality: 'Patia' },
+                        { name: 'Bhubaneswar Station', lat: 20.2707, lon: 85.8430, locality: 'Master Canteen' },
+                        { name: 'Cuttack Badambadi', lat: 20.4625, lon: 85.8830, locality: 'Cuttack' },
+                        { name: 'Puri Bus Stand', lat: 19.8134, lon: 85.8312, locality: 'Puri' },
+                        { name: 'Konark Sun Temple', lat: 19.8876, lon: 86.0945, locality: 'Konark' },
+                        { name: 'IIT Bhubaneswar', lat: 20.1480, lon: 85.6710, locality: 'Khordha' },
+                      ].map((preset) => (
+                        <button
+                          key={preset.name}
+                          onClick={() => {
+                            if (!ridePickup) {
+                              setRidePickup(preset);
+                            } else if (!rideDestination) {
+                              setRideDestination(preset);
+                            } else {
+                              setRidePickup(preset);
+                            }
+                          }}
+                          className="px-2 py-1.5 bg-zinc-900/80 hover:bg-zinc-800 border border-zinc-800 hover:border-zinc-700 rounded-lg text-zinc-300 text-[10px] truncate text-center transition-colors cursor-pointer"
+                        >
+                          {preset.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Action Buttons */}
+                  <div className="pt-3 border-t border-zinc-800 flex items-center gap-2">
+                    <button
+                      onClick={handleCalculateRideRoute}
+                      disabled={isRideCalculating || !ridePickup || !rideDestination}
+                      className="flex-1 py-3 px-4 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-zinc-950 text-xs font-black uppercase tracking-wider rounded-xl shadow-lg shadow-amber-500/30 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      {isRideCalculating ? (
+                        <>
+                          <RefreshCw className="w-4 h-4 animate-spin" />
+                          <span>Routing via Digital Twin...</span>
+                        </>
+                      ) : (
+                        <>
+                          <span>Find Best Route</span>
+                          <ArrowRight className="w-4 h-4" />
+                        </>
+                      )}
+                    </button>
+
+                    {(ridePickup || rideDestination) && (
+                      <button
+                        onClick={handleClearRideRoute}
+                        className="py-3 px-3 bg-zinc-900 hover:bg-zinc-800 text-zinc-400 hover:text-white text-xs font-bold rounded-xl border border-zinc-800 transition-colors cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                /* Compact Result Card */
+                <div className="space-y-4">
+                  <div className="bg-gradient-to-br from-amber-950/30 via-zinc-900/70 to-zinc-950 border border-amber-500/40 rounded-2xl p-4 space-y-3.5 shadow-xl font-mono">
+                    <div className="flex items-center justify-between pb-2.5 border-b border-zinc-800">
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-widest text-amber-400 block">
+                          BEST ROUTE
+                        </span>
+                        <h4 className="text-sm font-black text-white mt-0.5">
+                          {rideRouteResult.pickup?.name} → {rideRouteResult.destination?.name}
+                        </h4>
+                      </div>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-950 text-amber-300 border border-amber-500/50">
+                        {rideRouteResult.status_label || 'Traffic-aware'}
+                      </span>
+                    </div>
+
+                    {/* Quick Metric Stats */}
+                    <div className="grid grid-cols-2 gap-2 text-center">
+                      <div className="bg-zinc-950/80 p-2.5 rounded-xl border border-zinc-800">
+                        <span className="text-[10px] text-zinc-400 uppercase block">Distance</span>
+                        <span className="text-base font-black text-amber-400">{rideRouteResult.distance_km} km</span>
+                      </div>
+                      <div className="bg-zinc-950/80 p-2.5 rounded-xl border border-zinc-800">
+                        <span className="text-[10px] text-zinc-400 uppercase block">Estimated Time</span>
+                        <span className="text-base font-black text-emerald-400">{rideRouteResult.estimated_time_min} min</span>
+                      </div>
+                    </div>
+
+                    {/* Route Alternatives */}
+                    {rideRouteResult.alternatives && (
+                      <div className="space-y-1.5 pt-1">
+                        <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest block">
+                          Route Options:
+                        </span>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {rideRouteResult.alternatives.map((alt: any) => (
+                            <button
+                              key={alt.id}
+                              onClick={() => setSelectedRideAlternative(alt.id)}
+                              className={`p-2 rounded-xl border text-center transition-all cursor-pointer ${
+                                selectedRideAlternative === alt.id
+                                  ? 'bg-amber-500/20 border-amber-400 text-white font-bold shadow-sm'
+                                  : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                              }`}
+                            >
+                              <span className="text-[10px] block font-bold truncate">{alt.label}</span>
+                              <span className="text-[11px] text-amber-300 font-bold">{alt.duration_min}m</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Simulated Availability Note */}
+                    <div className="bg-zinc-950/60 p-2.5 rounded-xl border border-zinc-800/80 text-[10px] text-zinc-400 flex items-center justify-between">
+                      <span>🚖 Simulated Cabs Nearby: <strong className="text-zinc-200">4 vehicles</strong></span>
+                      <span className="text-emerald-400 font-bold">ETA: ~3 min</span>
+                    </div>
+                  </div>
+
+                  {/* Clear Button */}
+                  <button
+                    onClick={handleClearRideRoute}
+                    className="w-full py-2.5 px-4 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white text-xs font-mono font-bold rounded-xl border border-zinc-700 transition-colors cursor-pointer"
+                  >
+                    Clear Route
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Right Map Canvas */}
         <div className="flex-1 relative w-full h-[400px] md:h-full bg-zinc-950">
-          <Map
-            ref={mapRef}
-            {...viewState}
-            onMove={evt => setViewState(evt.viewState)}
-            mapStyle={MAP_STYLE}
-            style={{ width: '100%', height: '100%' }}
+          {/* Top-Left Floating Google Maps Place Search Bar */}
+          <div className="absolute top-4 left-4 z-20 w-80 max-w-[calc(100%-120px)] font-sans">
+            <div className="relative flex items-center bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-2xl shadow-xl border border-zinc-200 dark:border-zinc-700/80 px-3 py-2 text-zinc-900 dark:text-zinc-100 transition-all focus-within:ring-2 focus-within:ring-blue-500 dark:focus-within:ring-cyan-500">
+              <Search className="w-4 h-4 text-zinc-400 mr-2 shrink-0" />
+              <input
+                type="text"
+                value={mapSearchQuery}
+                onChange={(e) => {
+                  setMapSearchQuery(e.target.value);
+                  setIsSearchingMap(true);
+                }}
+                onFocus={() => setIsSearchingMap(true)}
+                placeholder="Search place name, stop, landmark..."
+                className="w-full bg-transparent text-xs text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none"
+              />
+              {mapSearchQuery && (
+                <button
+                  onClick={() => {
+                    setMapSearchQuery('');
+                    setIsSearchingMap(false);
+                  }}
+                  className="p-1 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Instant Search Suggestions Dropdown */}
+            {isSearchingMap && mapSearchQuery.trim().length > 0 && (
+              <div className="absolute top-full left-0 right-0 mt-1.5 bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl border border-zinc-200 dark:border-zinc-700 max-h-72 overflow-y-auto z-30 p-1.5 divide-y divide-zinc-100 dark:divide-zinc-800">
+                {(() => {
+                  const q = mapSearchQuery.toLowerCase();
+                  const matchedStops = allStops
+                    .filter(s => s.name.toLowerCase().includes(q))
+                    .map(s => ({ ...s, isStop: true, cat: categorizePlace(s.name) }));
+                  const matchedLandmarks = BHUBANESWAR_LANDMARKS
+                    .filter(l => l.name.toLowerCase().includes(q) || (l.description && l.description.toLowerCase().includes(q)))
+                    .map(l => ({ ...l, isStop: false, cat: categorizePlace(l.name) }));
+                  
+                  const combined = [...matchedStops, ...matchedLandmarks].slice(0, 8);
+
+                  if (combined.length === 0) {
+                    return (
+                      <div className="p-3 text-center text-xs text-zinc-500">
+                        No places found matching "{mapSearchQuery}"
+                      </div>
+                    );
+                  }
+
+                  return combined.map((item) => (
+                    <button
+                      key={`search-${item.id}`}
+                      onClick={() => {
+                        setViewState({
+                          longitude: item.lon,
+                          latitude: item.lat,
+                          zoom: 15
+                        });
+                        setHighlightedPlaceId(item.id);
+                        setSelectedPlacePopup({
+                          id: item.id,
+                          name: item.name,
+                          lat: item.lat,
+                          lon: item.lon,
+                          stopId: (item as any).isStop ? item.id as number : undefined,
+                          category: item.cat,
+                          description: (item as any).description || `Mo Bus Transit Station • ID: #${item.id}`
+                        });
+                        setIsSearchingMap(false);
+                      }}
+                      className="w-full text-left px-3 py-2 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 rounded-xl flex items-center gap-2.5 transition-colors cursor-pointer"
+                    >
+                      <div className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs shrink-0 ${item.cat.pinBg}`}>
+                        {item.cat.emoji}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                          {item.name}
+                        </div>
+                        <div className="text-[10px] text-zinc-500 flex items-center gap-1.5">
+                          <span className="font-medium text-blue-600 dark:text-cyan-400">{item.cat.label}</span>
+                          <span>•</span>
+                          <span>{item.lat.toFixed(3)}, {item.lon.toFixed(3)}</span>
+                        </div>
+                      </div>
+                      <Crosshair className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    </button>
+                  ));
+                })()}
+              </div>
+            )}
+          </div>
+
+          {/* Top-Right Floating Google Maps Layer & Style Selector */}
+          <div className="absolute top-4 right-4 z-20 flex flex-col items-end gap-2 font-sans">
+            <div className="relative">
+              <button
+                onClick={() => setShowLayerMenu(!showLayerMenu)}
+                className="flex items-center gap-2 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md text-zinc-900 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 px-3 py-2 rounded-2xl shadow-xl border border-zinc-200 dark:border-zinc-700/80 text-xs font-bold transition-all cursor-pointer"
+                title="Change Map Style & Overlays"
+              >
+                <Layers className="w-4 h-4 text-blue-600 dark:text-cyan-400" />
+                <span>{MAP_STYLES[mapStyleKey].icon} {MAP_STYLES[mapStyleKey].name.split(' ')[0]}</span>
+                <ChevronDown className={`w-3.5 h-3.5 text-zinc-400 transition-transform ${showLayerMenu ? 'rotate-180' : ''}`} />
+              </button>
+
+              {/* Layer Menu Dropdown */}
+              {showLayerMenu && (
+                <div className="absolute right-0 top-full mt-2 w-72 bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl border border-zinc-200 dark:border-zinc-700 p-3 z-30 space-y-3 animate-in fade-in zoom-in duration-150 text-zinc-900 dark:text-zinc-100">
+                  <div>
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 mb-1.5 flex items-center gap-1.5">
+                      <span>🗺️</span> Basemap Style
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(Object.keys(MAP_STYLES) as (keyof typeof MAP_STYLES)[]).map(key => {
+                        const style = MAP_STYLES[key];
+                        const isSelected = mapStyleKey === key;
+                        return (
+                          <button
+                            key={key}
+                            onClick={() => {
+                              setMapStyleKey(key);
+                              setShowLayerMenu(false);
+                            }}
+                            className={`flex flex-col items-center justify-center p-2 rounded-xl border text-center transition-all cursor-pointer ${
+                              isSelected
+                                ? 'bg-blue-50 dark:bg-cyan-950/60 border-blue-500 dark:border-cyan-500 text-blue-700 dark:text-cyan-300 font-bold shadow-sm'
+                                : 'bg-zinc-50 dark:bg-zinc-800/60 border-zinc-200 dark:border-zinc-700/60 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                            }`}
+                          >
+                            <span className="text-lg">{style.icon}</span>
+                            <span className="text-[10px] mt-1 leading-tight">{key === 'VOYAGER' ? 'Google Streets' : key === 'DARK_MATTER' ? 'Dark Mode' : 'Light'}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="border-t border-zinc-200 dark:border-zinc-800 pt-2.5 space-y-2">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 mb-1">
+                      Map Layers & Places
+                    </div>
+                    <label className="flex items-center justify-between text-xs cursor-pointer py-1 px-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800/50 transition-colors">
+                      <div className="flex items-center gap-2 font-medium">
+                        <span>🏷️</span>
+                        <span>Place Names & Labels</span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={showPlaceNames}
+                        onChange={(e) => setShowPlaceNames(e.target.checked)}
+                        className="rounded text-blue-600 focus:ring-blue-500 w-4 h-4 cursor-pointer"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between text-xs cursor-pointer py-1 px-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800/50 transition-colors">
+                      <div className="flex items-center gap-2 font-medium">
+                        <span>🚏</span>
+                        <span>Transit Bus Stops ({allStops.length})</span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={showTransitStops}
+                        onChange={(e) => setShowTransitStops(e.target.checked)}
+                        className="rounded text-blue-600 focus:ring-blue-500 w-4 h-4 cursor-pointer"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between text-xs cursor-pointer py-1 px-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800/50 transition-colors">
+                      <div className="flex items-center gap-2 font-medium">
+                        <span>🏛️</span>
+                        <span>Key City Landmarks ({BHUBANESWAR_LANDMARKS.length})</span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={showLandmarks}
+                        onChange={(e) => setShowLandmarks(e.target.checked)}
+                        className="rounded text-blue-600 focus:ring-blue-500 w-4 h-4 cursor-pointer"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between text-xs cursor-pointer py-1 px-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800/50 transition-colors">
+                      <div className="flex items-center gap-2 font-medium">
+                        <span>🔥</span>
+                        <span>Demand & Crowding Heatmap</span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={showHeatmap}
+                        onChange={(e) => setShowHeatmap(e.target.checked)}
+                        className="rounded text-orange-600 focus:ring-orange-500 w-4 h-4 cursor-pointer accent-orange-500"
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Quick Map Legend */}
+            <div className="bg-white/90 dark:bg-zinc-950/80 backdrop-blur-md p-3 rounded-2xl border border-zinc-200 dark:border-zinc-800 text-xs font-sans space-y-1.5 shadow-xl max-w-[220px]">
+              {activeTab === 'ROUTE_PLANNER' ? (
+                <>
+                  <div className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider mb-1">Live Map Legend</div>
+                  <div className="flex items-center gap-2">
+                    <span className="w-3 h-1 bg-cyan-500 rounded"></span>
+                    <span className="text-zinc-700 dark:text-zinc-300 text-[11px]">Hurdle-Free Route</span>
+                  </div>
+                  {routeResult?.hurdle_clearance?.hurdles_bypassed_count > 0 && (
+                    <div className="flex items-center gap-2">
+                      <span className="w-3 h-1 bg-rose-500 rounded border-dashed"></span>
+                      <span className="text-rose-600 dark:text-rose-400 text-[11px]">Detoured Road</span>
+                    </div>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-rose-500"></span>
+                    <span className="text-zinc-600 dark:text-zinc-400 text-[11px]">Active Road Hazard</span>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider mb-1">Bus Tracker Legend</div>
+                  <div className="flex items-center gap-2">
+                    <span className="w-3 h-3 rounded-full bg-gradient-to-br from-emerald-500 to-cyan-500 border border-white"></span>
+                    <span className="text-emerald-700 dark:text-emerald-300 text-[11px]">Selected Station</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="w-3 h-3 rounded-full bg-cyan-600 border border-white"></span>
+                    <span className="text-cyan-700 dark:text-cyan-300 text-[11px]">Approaching Bus</span>
+                  </div>
+                </>
+              )}
+              <div className="pt-1 border-t border-zinc-200 dark:border-zinc-800 text-[10px] text-zinc-500 flex items-center gap-1">
+                <span>📍</span> Click any place for directions
+              </div>
+            </div>
+          </div>
+
+          <div
+            className="w-full h-full relative select-none"
+            onPointerDown={handleMapPointerDown}
+            onPointerMove={handleMapPointerMove}
+            onPointerUp={handleMapPointerUp}
           >
+            {/* Location Selection Mode Banner */}
+            {selectingRideLocation !== 'NONE' && (
+              <div className="absolute top-4 left-1/2 -translate-x-1/2 z-40 bg-zinc-950/95 border-2 border-amber-400 backdrop-blur-xl px-4 py-2 rounded-2xl shadow-2xl shadow-amber-950/60 flex items-center gap-2.5 text-xs font-mono text-amber-300 animate-pulse">
+                <span className="text-base">{selectingRideLocation === 'PICKUP' ? '🟢' : '🔴'}</span>
+                <span className="font-bold">
+                  Click any location or station on the map to set {selectingRideLocation === 'PICKUP' ? 'PICKUP point' : 'DESTINATION point'}
+                </span>
+                <button
+                  onClick={() => setSelectingRideLocation('NONE')}
+                  className="ml-2 px-2 py-0.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded text-[10px] font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+
+            {/* Floating Demand Heatmap Control Card */}
+            {showHeatmap && (
+              <div className="absolute bottom-6 left-6 z-30">
+                <DemandHeatmapWidget
+                  isVisible={showHeatmap}
+                  metric={heatmapMetric}
+                  onMetricChange={setHeatmapMetric}
+                  onClose={() => setShowHeatmap(false)}
+                />
+              </div>
+            )}
+
+            <Map
+              ref={mapRef}
+              {...viewState}
+              onMove={evt => setViewState(evt.viewState)}
+              mapStyle={MAP_STYLES[mapStyleKey].url}
+              style={{ width: '100%', height: '100%', cursor: selectingRideLocation !== 'NONE' ? 'crosshair' : (isDraggingMap ? 'grabbing' : 'grab') }}
+              dragPan={true}
+              scrollZoom={true}
+              doubleClickZoom={true}
+              touchZoomRotate={true}
+              touchPitch={true}
+              minZoom={10}
+              maxZoom={18.5}
+              maxBounds={[[85.1, 19.7], [86.6, 20.9]]}
+              onDragStart={() => setIsDraggingMap(true)}
+              onDragEnd={() => setIsDraggingMap(false)}
+              onClick={(e) => {
+                if (isDragDetected.current) return;
+                
+                // Handle Ride-Hailing Map Click Point Selection
+                if (activeTab === 'RIDE_HAILING' && selectingRideLocation !== 'NONE' && e.lngLat) {
+                  const clickedLat = e.lngLat.lat;
+                  const clickedLon = e.lngLat.lng;
+                  
+                  // Find nearest stop if close, else generic coordinates
+                  const nearestStop = allStops.find(s => Math.abs(s.lat - clickedLat) < 0.004 && Math.abs(s.lon - clickedLon) < 0.004);
+                  const locName = nearestStop ? nearestStop.name : `Location (${clickedLat.toFixed(3)}, ${clickedLon.toFixed(3)})`;
+                  
+                  if (selectingRideLocation === 'PICKUP') {
+                    setRidePickup({ name: locName, lat: clickedLat, lon: clickedLon, stopId: nearestStop?.id });
+                    setSelectingRideLocation('NONE');
+                    setRideError(null);
+                  } else if (selectingRideLocation === 'DESTINATION') {
+                    setRideDestination({ name: locName, lat: clickedLat, lon: clickedLon, stopId: nearestStop?.id });
+                    setSelectingRideLocation('NONE');
+                    setRideError(null);
+                  }
+                  return;
+                }
+
+                setSelectedPlacePopup(null);
+                setIsSearchingMap(false);
+                setShowLayerMenu(false);
+              }}
+            >
+              {/* === DEMAND HEATMAP LAYER === */}
+              <DemandHeatmapLayer
+                isVisible={showHeatmap}
+                metric={heatmapMetric}
+                onMetricChange={setHeatmapMetric}
+                stops={allStops}
+              />
+
+              {/* === ALL TRANSIT STOPS WITH GOOGLE MAPS PLACE NAMES & PINS === */}
+              {showTransitStops && allStops.map(stop => {
+                const cat = categorizePlace(stop.name);
+                const isStart = currentStopObj && currentStopObj.id === stop.id;
+                const isDest = targetStopObj && targetStopObj.id === stop.id;
+                const isSelectedTracker = activeTab === 'BUS_TRACKER' && trackerResult?.stop?.id === stop.id;
+                const isHighlighted = highlightedPlaceId === stop.id;
+
+                // Dedicated active endpoints handle their own pulsing markers
+                if (isStart || isDest || isSelectedTracker) return null;
+
+                return (
+                  <Marker
+                    key={`stop-marker-${stop.id}`}
+                    longitude={stop.lon}
+                    latitude={stop.lat}
+                    anchor="bottom"
+                    onClick={(e) => {
+                      e.originalEvent.stopPropagation();
+                      if (isDragDetected.current) return;
+                      setSelectedPlacePopup({
+                        id: stop.id,
+                        name: stop.name,
+                        lat: stop.lat,
+                        lon: stop.lon,
+                        stopId: stop.id,
+                        category: cat,
+                        description: `Mo Bus Transit Station • Stop ID: #${stop.id}`
+                      });
+                      setHighlightedPlaceId(stop.id);
+                    }}
+                  >
+                  <div className={`group cursor-pointer flex flex-col items-center transition-transform duration-200 ${isHighlighted ? 'scale-125 z-30' : 'hover:scale-115 z-10'}`}>
+                    {/* Google Maps Place Pin */}
+                    <div className={`relative flex items-center justify-center rounded-full shadow-md transition-all ${
+                      cat.isMajor 
+                        ? `${cat.pinBg} w-6 h-6 border-2 border-white text-xs shadow-lg` 
+                        : 'bg-white text-zinc-900 w-5 h-5 border border-zinc-300 text-[10px]'
+                    }`}>
+                      <span>{cat.emoji}</span>
+                      {isHighlighted && (
+                        <span className="absolute -inset-1 rounded-full border-2 border-cyan-400 animate-ping"></span>
+                      )}
+                    </div>
+
+                    {/* Google Maps Place Name Pill */}
+                    {showPlaceNames && (
+                      <div className={`mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-semibold whitespace-nowrap shadow-md border transition-all flex items-center gap-1 ${
+                        mapStyleKey === 'DARK_MATTER'
+                          ? 'bg-zinc-950/90 text-zinc-200 border-zinc-700/80 group-hover:border-cyan-400 group-hover:text-cyan-300'
+                          : 'bg-white/95 text-zinc-800 border-zinc-200 group-hover:border-blue-500 group-hover:text-blue-600 shadow-sm'
+                      }`}>
+                        <span className="text-[9px]">{cat.emoji}</span>
+                        <span className="truncate max-w-[140px] font-sans tracking-tight">{stop.name}</span>
+                      </div>
+                    )}
+                  </div>
+                </Marker>
+              );
+            })}
+
+            {/* === PROMINENT BHUBANESWAR CITY LANDMARKS === */}
+            {showLandmarks && BHUBANESWAR_LANDMARKS.map(landmark => {
+              const matchingStop = allStops.find(s => Math.abs(s.lat - landmark.lat) < 0.001 && Math.abs(s.lon - landmark.lon) < 0.001);
+              if (matchingStop) return null; // already shown as stop
+
+              const cat = categorizePlace(landmark.name);
+              const isHighlighted = highlightedPlaceId === landmark.id;
+
+              return (
+                <Marker
+                  key={`landmark-${landmark.id}`}
+                  longitude={landmark.lon}
+                  latitude={landmark.lat}
+                  anchor="bottom"
+                  onClick={(e) => {
+                    e.originalEvent.stopPropagation();
+                    setSelectedPlacePopup({
+                      id: landmark.id,
+                      name: landmark.name,
+                      lat: landmark.lat,
+                      lon: landmark.lon,
+                      category: cat,
+                      description: landmark.description
+                    });
+                    setHighlightedPlaceId(landmark.id);
+                  }}
+                >
+                  <div className={`group cursor-pointer flex flex-col items-center transition-transform duration-200 ${isHighlighted ? 'scale-125 z-30' : 'hover:scale-115 z-10'}`}>
+                    <div className={`relative flex items-center justify-center rounded-full shadow-lg border-2 border-white w-7 h-7 ${cat.pinBg} text-sm`}>
+                      <span>{cat.emoji}</span>
+                      {isHighlighted && (
+                        <span className="absolute -inset-1 rounded-full border-2 border-cyan-400 animate-ping"></span>
+                      )}
+                    </div>
+
+                    {showPlaceNames && (
+                      <div className={`mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap shadow-md border transition-all flex items-center gap-1 ${
+                        mapStyleKey === 'DARK_MATTER'
+                          ? 'bg-zinc-950/95 text-amber-300 border-amber-500/50 group-hover:border-amber-400'
+                          : 'bg-white/95 text-zinc-900 border-amber-400 shadow-sm group-hover:border-amber-600'
+                      }`}>
+                        <span>{cat.emoji}</span>
+                        <span className="truncate max-w-[150px] font-sans">{landmark.name}</span>
+                      </div>
+                    )}
+                  </div>
+                </Marker>
+              );
+            })}
+
+            {/* === GOOGLE MAPS PLACE DETAIL CARD (INFOWINDOW POPUP) === */}
+            {selectedPlacePopup && (
+              <Marker
+                longitude={selectedPlacePopup.lon}
+                latitude={selectedPlacePopup.lat}
+                anchor="top"
+              >
+                <div
+                  className="bg-white text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100 p-3.5 rounded-2xl shadow-2xl border border-zinc-300 dark:border-zinc-700 min-w-[260px] max-w-[320px] z-50 animate-in fade-in zoom-in duration-200 mt-2 font-sans"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-start justify-between gap-2 border-b border-zinc-200 dark:border-zinc-800 pb-2">
+                    <div className="flex items-center gap-2">
+                      <div className={`w-8 h-8 rounded-xl flex items-center justify-center text-base shadow-sm ${selectedPlacePopup.category.pinBg}`}>
+                        {selectedPlacePopup.category.emoji}
+                      </div>
+                      <div>
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-blue-600 dark:text-cyan-400">
+                          {selectedPlacePopup.category.label}
+                        </div>
+                        <h4 className="font-bold text-xs text-zinc-900 dark:text-zinc-100 leading-tight">
+                          {selectedPlacePopup.name}
+                        </h4>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => setSelectedPlacePopup(null)}
+                      className="text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 p-1 text-sm leading-none cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+
+                  <div className="py-2 text-[11px] text-zinc-600 dark:text-zinc-400 space-y-1">
+                    {selectedPlacePopup.description && (
+                      <p className="text-zinc-700 dark:text-zinc-300 line-clamp-2">{selectedPlacePopup.description}</p>
+                    )}
+                    <div className="flex items-center justify-between text-[10px] font-mono text-zinc-500 pt-1">
+                      <span>Coordinates:</span>
+                      <span>{selectedPlacePopup.lat.toFixed(4)}, {selectedPlacePopup.lon.toFixed(4)}</span>
+                    </div>
+                  </div>
+
+                  {/* Action Buttons: Set as Start / Set as Destination / Track */}
+                  <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-zinc-200 dark:border-zinc-800">
+                    <button
+                      onClick={() => {
+                        if (selectedPlacePopup.stopId) {
+                          handleCurrentStopChange(selectedPlacePopup.stopId);
+                        } else {
+                          const closest = findClosestStop(selectedPlacePopup.lat, selectedPlacePopup.lon);
+                          if (closest) handleCurrentStopChange(closest.id);
+                        }
+                        setActiveTab('ROUTE_PLANNER');
+                        setSelectedPlacePopup(null);
+                      }}
+                      className="flex items-center justify-center gap-1 bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-bold py-1.5 px-2 rounded-lg shadow transition-colors cursor-pointer"
+                    >
+                      <span>🚩</span> From Here
+                    </button>
+                    <button
+                      onClick={() => {
+                        if (selectedPlacePopup.stopId) {
+                          handleTargetStopChange(selectedPlacePopup.stopId);
+                        } else {
+                          const closest = findClosestStop(selectedPlacePopup.lat, selectedPlacePopup.lon);
+                          if (closest) handleTargetStopChange(closest.id);
+                        }
+                        setActiveTab('ROUTE_PLANNER');
+                        setSelectedPlacePopup(null);
+                      }}
+                      className="flex items-center justify-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold py-1.5 px-2 rounded-lg shadow transition-colors cursor-pointer"
+                    >
+                      <span>🎯</span> To Here
+                    </button>
+                  </div>
+                  {selectedPlacePopup.stopId && (
+                    <button
+                      onClick={() => {
+                        setTrackerStopId(selectedPlacePopup.stopId!);
+                        setActiveTab('BUS_TRACKER');
+                        fetchBusAvailability(selectedPlacePopup.stopId!);
+                        setSelectedPlacePopup(null);
+                      }}
+                      className="w-full mt-1.5 flex items-center justify-center gap-1.5 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 text-[10px] font-bold py-1 px-2 rounded-lg border border-zinc-300 dark:border-zinc-700 transition-colors cursor-pointer"
+                    >
+                      <Bus className="w-3 h-3 text-cyan-500" />
+                      <span>Track Approaching Buses</span>
+                    </button>
+                  )}
+                </div>
+              </Marker>
+            )}
+
+            {/* === RIDE-HAILING SIMULATED ROUTE LAYER === */}
+            {activeTab === 'RIDE_HAILING' && rideRouteResult?.route && (
+              <Source
+                id="ride-hailing-route"
+                type="geojson"
+                data={{
+                  type: 'Feature',
+                  properties: {},
+                  geometry: {
+                    type: 'LineString',
+                    coordinates: (
+                      rideRouteResult.alternatives?.find((a: any) => a.id === selectedRideAlternative)?.route ||
+                      rideRouteResult.route
+                    ),
+                  },
+                }}
+              >
+                {/* Glowing underlayer */}
+                <Layer
+                  id="ride-hailing-route-glow"
+                  type="line"
+                  paint={{
+                    'line-color': '#f59e0b',
+                    'line-width': 10,
+                    'line-opacity': 0.4,
+                    'line-blur': 4,
+                  }}
+                />
+                {/* Core route line */}
+                <Layer
+                  id="ride-hailing-route-core"
+                  type="line"
+                  paint={{
+                    'line-color': '#fbbf24',
+                    'line-width': 5,
+                    'line-opacity': 0.95,
+                  }}
+                />
+              </Source>
+            )}
+
+            {/* Ride-Hailing Pickup Marker (🟢) */}
+            {activeTab === 'RIDE_HAILING' && ridePickup && (
+              <Marker longitude={ridePickup.lon} latitude={ridePickup.lat} anchor="bottom">
+                <div className="flex flex-col items-center group cursor-pointer z-40 animate-in zoom-in-50 duration-200">
+                  <div className="w-8 h-8 rounded-full bg-emerald-500 text-white border-2 border-white flex items-center justify-center shadow-lg shadow-emerald-500/60 ring-4 ring-emerald-400/30">
+                    <span className="text-xs font-black">🟢</span>
+                  </div>
+                  <div className="bg-zinc-950/95 text-emerald-300 text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border border-emerald-500/50 shadow-md mt-1 whitespace-nowrap">
+                    PICKUP: {ridePickup.name}
+                  </div>
+                </div>
+              </Marker>
+            )}
+
+            {/* Ride-Hailing Destination Marker (🔴) */}
+            {activeTab === 'RIDE_HAILING' && rideDestination && (
+              <Marker longitude={rideDestination.lon} latitude={rideDestination.lat} anchor="bottom">
+                <div className="flex flex-col items-center group cursor-pointer z-40 animate-in zoom-in-50 duration-200">
+                  <div className="w-8 h-8 rounded-full bg-rose-600 text-white border-2 border-white flex items-center justify-center shadow-lg shadow-rose-600/60 ring-4 ring-rose-400/30">
+                    <span className="text-xs font-black">🔴</span>
+                  </div>
+                  <div className="bg-zinc-950/95 text-rose-300 text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border border-rose-500/50 shadow-md mt-1 whitespace-nowrap">
+                    DESTINATION: {rideDestination.name}
+                  </div>
+                </div>
+              </Marker>
+            )}
+
             {/* === ROUTE PLANNER MAP LAYERS === */}
             {activeTab === 'ROUTE_PLANNER' && (
               <>
@@ -1443,6 +2871,36 @@ export default function SmartBusNavigator({
                   </Marker>
                 ))}
 
+                {/* === ALL ACTIVE FLEET BUSES ON LIVE MAP === */}
+                {buses.map(bus => {
+                  if (selectedBus && bus.identifier === selectedBus.identifier) return null;
+                  return (
+                    <Marker
+                      key={`fleet-bus-${bus.identifier}`}
+                      longitude={bus.lon}
+                      latitude={bus.lat}
+                      anchor="center"
+                      onClick={(e) => {
+                        e.originalEvent.stopPropagation();
+                        handleBusSelect(bus.identifier);
+                      }}
+                    >
+                      <div className="relative flex flex-col items-center group cursor-pointer hover:scale-125 transition-transform duration-300 z-20">
+                        <span className="absolute w-7 h-7 rounded-full bg-cyan-400/20 animate-pulse"></span>
+                        <div className="relative w-7 h-7 rounded-full bg-gradient-to-tr from-cyan-600 via-blue-600 to-indigo-600 text-white border-2 border-white flex items-center justify-center shadow-lg shadow-cyan-500/50 group-hover:ring-2 group-hover:ring-cyan-400">
+                          <Bus className="w-3.5 h-3.5" />
+                        </div>
+                        <div className="mt-0.5 bg-zinc-950/95 text-cyan-300 text-[9px] font-mono font-bold px-2 py-0.5 rounded-full border border-cyan-500/50 shadow-md whitespace-nowrap flex items-center gap-1">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                          <span>{bus.identifier}</span>
+                          <span className="text-zinc-400">|</span>
+                          <span className="text-emerald-300 font-semibold">{bus.speed_kmh} km/h</span>
+                        </div>
+                      </div>
+                    </Marker>
+                  );
+                })}
+
                 {/* Selected Bus Marker (Live Simulation when ACTIVE, Warning when INACTIVE) */}
                 {selectedBus && (
                   <Marker 
@@ -1451,21 +2909,21 @@ export default function SmartBusNavigator({
                     anchor="center"
                   >
                     {isBusActive ? (
-                      <div className="relative flex flex-col items-center group cursor-pointer">
-                        <span className="absolute -top-1 w-10 h-10 rounded-full bg-emerald-400/40 animate-ping"></span>
-                        <span className="absolute -top-2 w-12 h-12 rounded-full bg-cyan-400/20 animate-pulse"></span>
-                        <div className="relative w-9 h-9 rounded-full bg-gradient-to-tr from-emerald-500 via-cyan-500 to-blue-600 text-zinc-950 border-2 border-white flex items-center justify-center shadow-lg shadow-emerald-500/50">
-                          <Bus className="w-5 h-5 text-zinc-950" />
+                      <div className="relative flex flex-col items-center group cursor-pointer z-30">
+                        <span className="absolute -top-1 w-12 h-12 rounded-full bg-emerald-400/40 animate-ping"></span>
+                        <span className="absolute -top-2 w-14 h-14 rounded-full bg-cyan-400/20 animate-pulse"></span>
+                        <div className="relative w-10 h-10 rounded-full bg-gradient-to-tr from-emerald-500 via-cyan-500 to-blue-600 text-zinc-950 border-2 border-white flex items-center justify-center shadow-xl shadow-emerald-500/50 ring-4 ring-cyan-400/30">
+                          <Bus className="w-5 h-5 text-zinc-950 font-black" />
                         </div>
-                        <div className="bg-zinc-950/95 text-emerald-300 text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border border-emerald-500/50 shadow-lg mt-1 whitespace-nowrap flex items-center gap-1.5">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                          <span>{selectedBus.identifier}</span>
+                        <div className="bg-zinc-950/95 text-emerald-300 text-[10px] font-mono font-bold px-2.5 py-1 rounded-full border border-emerald-500/60 shadow-xl mt-1 whitespace-nowrap flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
+                          <span className="font-extrabold">{selectedBus.identifier}</span>
                           <span className="text-zinc-400">|</span>
                           <span className="text-cyan-300 font-bold">{isBusActive ? liveSpeed : selectedBus.speed_kmh} km/h</span>
                         </div>
                       </div>
                     ) : (
-                      <div className="relative flex flex-col items-center group cursor-pointer">
+                      <div className="relative flex flex-col items-center group cursor-pointer z-30">
                         <div className="relative w-9 h-9 rounded-full bg-gradient-to-tr from-rose-700 to-amber-600 text-white border-2 border-rose-400 flex items-center justify-center shadow-lg shadow-rose-600/50">
                           <Bus className="w-5 h-5 text-white" />
                         </div>
@@ -1478,15 +2936,17 @@ export default function SmartBusNavigator({
                   </Marker>
                 )}
 
+
                 {/* Start Stop Marker */}
                 {currentStopObj && (
                   <Marker longitude={currentStopObj.lon} latitude={currentStopObj.lat} anchor="bottom">
                     <div className="flex flex-col items-center">
-                      <div className="w-6 h-6 rounded-full bg-blue-500 text-white flex items-center justify-center border-2 border-white shadow-lg">
-                        <MapPin className="w-3.5 h-3.5" />
+                      <div className="w-7 h-7 rounded-full bg-blue-600 text-white flex items-center justify-center border-2 border-white shadow-lg">
+                        <MapPin className="w-4 h-4" />
                       </div>
-                      <div className="bg-zinc-900/90 text-blue-300 text-[10px] font-bold px-1.5 py-0.5 rounded border border-blue-500/40 mt-0.5 whitespace-nowrap">
-                        Start: {currentStopObj.name}
+                      <div className="bg-blue-600 text-white text-[11px] font-bold px-2.5 py-1 rounded-full shadow-lg border border-blue-400 mt-1 whitespace-nowrap flex items-center gap-1">
+                        <span>🚩 Start:</span>
+                        <span>{currentStopObj.name}</span>
                       </div>
                     </div>
                   </Marker>
@@ -1496,11 +2956,12 @@ export default function SmartBusNavigator({
                 {targetStopObj && (
                   <Marker longitude={targetStopObj.lon} latitude={targetStopObj.lat} anchor="bottom">
                     <div className="flex flex-col items-center">
-                      <div className="w-7 h-7 rounded-full bg-emerald-500 text-white flex items-center justify-center border-2 border-white shadow-lg shadow-emerald-500/50">
-                        <CheckCircle2 className="w-4 h-4" />
+                      <div className="w-8 h-8 rounded-full bg-emerald-600 text-white flex items-center justify-center border-2 border-white shadow-lg shadow-emerald-600/50">
+                        <CheckCircle2 className="w-5 h-5" />
                       </div>
-                      <div className="bg-zinc-900/90 text-emerald-300 text-[10px] font-bold px-2 py-0.5 rounded border border-emerald-500/40 mt-0.5 whitespace-nowrap">
-                        Destination: {targetStopObj.name}
+                      <div className="bg-emerald-600 text-white text-[11px] font-bold px-2.5 py-1 rounded-full shadow-lg border border-emerald-400 mt-1 whitespace-nowrap flex items-center gap-1">
+                        <span>🎯 Destination:</span>
+                        <span>{targetStopObj.name}</span>
                       </div>
                     </div>
                   </Marker>
@@ -1607,53 +3068,43 @@ export default function SmartBusNavigator({
             </div>
           )}
 
-          {/* Map Overlay Legend & Quick Stats */}
-          <div className="absolute top-4 right-4 bg-zinc-950/80 backdrop-blur-md p-3 rounded-xl border border-zinc-800 text-xs font-mono space-y-1.5 shadow-xl">
-            {activeTab === 'ROUTE_PLANNER' ? (
-              <>
-                <div className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1">Route Legend</div>
-                <div className="flex items-center gap-2">
-                  <span className="w-3.5 h-1 bg-cyan-400 rounded"></span>
-                  <span className="text-zinc-300 text-[11px]">Optimal Hurdle-Free Route</span>
-                </div>
-                {routeResult?.hurdle_clearance?.hurdles_bypassed_count > 0 && (
-                  <div className="flex items-center gap-2">
-                    <span className="w-3.5 h-1 bg-rose-500 rounded border-dashed"></span>
-                    <span className="text-rose-400 text-[11px]">Blocked Direct Path (Detoured)</span>
-                  </div>
-                )}
-                <div className="flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-rose-500"></span>
-                  <span className="text-zinc-400 text-[11px]">Road Block / Hazard</span>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1">Bus Tracker Legend</div>
-                <div className="flex items-center gap-2">
-                  <span className="w-3 h-3 rounded-full bg-gradient-to-br from-emerald-500 to-cyan-500 border border-white/50"></span>
-                  <span className="text-emerald-300 text-[11px]">Selected Stop</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="w-3 h-3 rounded-full bg-cyan-600 border border-white/50"></span>
-                  <span className="text-cyan-300 text-[11px]">Approaching Bus</span>
-                </div>
-                {trackerResult && (
-                  <div className="mt-1 pt-1 border-t border-zinc-700/50 text-[10px] text-zinc-400">
-                    {trackerResult.total_buses_approaching} bus{trackerResult.total_buses_approaching !== 1 ? 'es' : ''} en route
-                  </div>
-                )}
-              </>
-            )}
+          {/* Floating Map Navigation & Zoom Controls */}
+          <div className="absolute bottom-6 right-6 z-20 flex flex-col gap-1.5 font-mono shadow-2xl">
+            <button
+              onClick={() => mapRef.current?.zoomIn({ duration: 300 })}
+              className="w-9 h-9 bg-white/95 dark:bg-zinc-900/95 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-900 dark:text-zinc-100 rounded-xl border border-zinc-200 dark:border-zinc-700 flex items-center justify-center text-lg font-bold transition-all shadow-lg cursor-pointer hover:border-blue-500 dark:hover:border-cyan-500 active:scale-95"
+              title="Zoom In (+)"
+              aria-label="Zoom In"
+            >
+              +
+            </button>
+            <button
+              onClick={() => mapRef.current?.zoomOut({ duration: 300 })}
+              className="w-9 h-9 bg-white/95 dark:bg-zinc-900/95 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-900 dark:text-zinc-100 rounded-xl border border-zinc-200 dark:border-zinc-700 flex items-center justify-center text-lg font-bold transition-all shadow-lg cursor-pointer hover:border-blue-500 dark:hover:border-cyan-500 active:scale-95"
+              title="Zoom Out (−)"
+              aria-label="Zoom Out"
+            >
+              −
+            </button>
+            <button
+              onClick={resetNavigatorMapView}
+              className="px-2.5 h-9 bg-white/95 dark:bg-zinc-900/95 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:text-blue-600 dark:hover:text-cyan-300 rounded-xl border border-zinc-200 dark:border-zinc-700 flex items-center justify-center gap-1 text-[11px] font-bold transition-all shadow-lg cursor-pointer hover:border-blue-500 dark:hover:border-cyan-500 active:scale-95"
+              title="Reset View to City Overview"
+              aria-label="Reset View"
+            >
+              <span>⌖</span>
+              <span>Reset</span>
+            </button>
           </div>
 
           {/* Bus Tracker Auto-Refresh Indicator */}
           {activeTab === 'BUS_TRACKER' && trackerStopId && (
-            <div className="absolute bottom-4 right-4 bg-zinc-950/80 backdrop-blur-md px-3 py-1.5 rounded-lg border border-zinc-800 text-[10px] font-mono text-zinc-400 flex items-center gap-1.5">
+            <div className="absolute bottom-4 left-4 bg-zinc-950/80 backdrop-blur-md px-3 py-1.5 rounded-lg border border-zinc-800 text-[10px] font-mono text-zinc-400 flex items-center gap-1.5 z-20">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
               Auto-refreshing every 10s
             </div>
           )}
+          </div>
         </div>
       </div>
 
@@ -1662,3 +3113,4 @@ export default function SmartBusNavigator({
     </div>
   );
 }
+

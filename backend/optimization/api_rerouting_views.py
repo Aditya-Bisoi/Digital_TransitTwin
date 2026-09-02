@@ -20,9 +20,20 @@ class ReroutingScenariosView(APIView):
             'id', 'disruption_type', 'affected_stop_id', 'affected_edge_id', 'severity', 'description'
         ))
         
-        vehicles = list(Vehicle.objects.filter(state__in=['ACTIVE', 'DELAYED']).values(
-            'id', 'identifier', 'vehicle_type', 'route_id', 'occupancy', 'capacity'
-        ))
+        vehicles_qs = Vehicle.objects.filter(state__in=['ACTIVE', 'DELAYED']).select_related('route')
+        vehicles = []
+        for v in vehicles_qs:
+            vehicles.append({
+                'id': v.id,
+                'identifier': v.identifier,
+                'vehicle_type': v.vehicle_type,
+                'route_id': v.route.id if v.route else None,
+                'route_name': v.route.name if v.route else 'Unassigned',
+                'occupancy': v.occupancy,
+                'capacity': v.capacity,
+                'lat': v.lat,
+                'lon': v.lon,
+            })
         
         return Response({
             "stops": stops,
@@ -38,6 +49,7 @@ class ReroutingCalculateView(APIView):
     """
     def post(self, request):
         data = request.data
+        vehicle_id = data.get('vehicle_id')
         blocked_edge_id = data.get('blocked_edge_id')
         require_accessibility = bool(data.get('require_accessibility', False))
         alpha = float(data.get('alpha', 1.0))
@@ -45,6 +57,27 @@ class ReroutingCalculateView(APIView):
         gamma = float(data.get('gamma', 50.0))
         origin_node = data.get('origin_node')
         destination_node = data.get('destination_node')
+
+        # Auto-context resolution for selected vehicle if provided
+        if vehicle_id:
+            from core.models import RouteEdge
+            clean_vid = str(vehicle_id).replace("SIM-", "").strip()
+            v_obj = Vehicle.objects.filter(identifier__iexact=clean_vid).select_related('route').first() or \
+                    Vehicle.objects.filter(identifier__icontains=clean_vid).select_related('route').first()
+            if v_obj and v_obj.route:
+                route_edges = list(RouteEdge.objects.filter(route=v_obj.route).select_related('edge').order_by('sequence_order'))
+                if route_edges:
+                    if not blocked_edge_id:
+                        route_edge_ids = [re.edge.id for re in route_edges]
+                        disp = Disruption.objects.filter(is_active=True, affected_edge_id__in=route_edge_ids).first()
+                        if disp:
+                            blocked_edge_id = disp.affected_edge_id
+                        else:
+                            blocked_edge_id = route_edges[0].edge_id
+                    if origin_node is None:
+                        origin_node = route_edges[0].edge.source_id
+                    if destination_node is None:
+                        destination_node = route_edges[-1].edge.target_id
 
         # 1. Build NetworkX Graph from active DB Stops and Edges
         G = nx.DiGraph()

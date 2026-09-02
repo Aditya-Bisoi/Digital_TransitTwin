@@ -24,6 +24,12 @@ from simulation.api_views import (
     TicketingCurrentView, TicketingHistoricalView,
     ScheduleSimulateView, ScheduleCompareView,
     ScenarioSimulateView,
+    # 5 Major Capabilities
+    ScenarioIncidentView, ScenarioDetailView, ScenarioIncidentSimulateView,
+    RecommendationAnalyzeView, RecommendationSimulateView,
+    WhatIfComparisonView, TimeTravelDigitalTwinView,
+    # Ride-Hailing / On-Demand Mobility
+    RideHailingRouteView,
 )
 
 router = DefaultRouter()
@@ -76,6 +82,22 @@ urlpatterns = [
     path("api/v1/schedules/compare/", ScheduleCompareView.as_view()),
     # Scenario / What-If
     path("api/v1/scenarios/simulate/", ScenarioSimulateView.as_view()),
+
+    # ── 5 Major Capabilities APIs ──
+    # 1. Incident Injection / What-If Event Creator
+    path("api/v1/scenarios/incidents/", ScenarioIncidentView.as_view()),
+    path("api/v1/scenarios/<str:scenario_id>/", ScenarioDetailView.as_view()),
+    path("api/v1/scenarios/<str:scenario_id>/simulate/", ScenarioIncidentSimulateView.as_view()),
+    # 2. AI / Optimization Recommendation Engine
+    path("api/v1/recommendations/analyze/", RecommendationAnalyzeView.as_view()),
+    path("api/v1/recommendations/simulate/", RecommendationSimulateView.as_view()),
+    # 4. Side-by-Side What-If Comparison
+    path("api/v1/comparison/", WhatIfComparisonView.as_view()),
+    # 5. Time-Travel Digital Twin
+    path("api/v1/digital-twin/state/", TimeTravelDigitalTwinView.as_view()),
+
+    # ── Ride-Hailing / On-Demand Mobility API ──
+    path("api/v1/ride-hailing/route/", RideHailingRouteView.as_view()),
 
     # ── Authentication APIs (Google/Gmail & Email) ──
     path("api/v1/auth/google/", GoogleAuthView.as_view()),

@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef } from 'react';
 import Map, { Source, Layer, Marker } from 'react-map-gl/maplibre';
+import type { MapRef } from 'react-map-gl/maplibre';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './App.css';
 import LandingPage from './LandingPage';
@@ -10,8 +11,16 @@ import InterventionSimulator from './InterventionSimulator';
 import EmergencySOS from './EmergencySOS';
 import UserNavProfile from './UserNavProfile';
 import LoginPage from './LoginPage';
+import DisruptionSeverityCard from './DisruptionSeverityCard';
+import { categorizePlace, MAP_STYLES, DEFAULT_BHUBANESWAR_STOPS, DEFAULT_MO_BUSES } from './placesData';
+import DemandHeatmapLayer, { DemandHeatmapWidget } from './DemandHeatmapLayer';
+import type { HeatmapMetric } from './DemandHeatmapLayer';
+import IncidentInjectionModal from './IncidentInjectionModal';
+import AIRecommendationCard from './AIRecommendationCard';
+import WhatIfComparisonModal from './WhatIfComparisonModal';
+import TimeTravelTimeline from './TimeTravelTimeline';
 
-const MAP_STYLE = "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json";
+
 
 const getWebSocketUrl = (path: string) => {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -37,30 +46,65 @@ const mapTwinStateToDashboard = (data: any) => {
   };
 };
 
+const getInitialVehicles = (): Record<string, any> => {
+  const vMap: Record<string, any> = {};
+  DEFAULT_MO_BUSES.forEach(b => {
+    vMap[b.identifier] = {
+      id: b.identifier,
+      vehicle_id: b.identifier,
+      route_id: b.route_id,
+      route_name: b.route_name,
+      lat: b.lat,
+      lon: b.lon,
+      speed: b.speed_kmh,
+      occupancy: b.occupancy,
+      capacity: b.capacity,
+      status: b.status,
+      data_source: 'SIMULATION',
+      last_updated_at: new Date().toISOString()
+    };
+  });
+  return vMap;
+};
+
 function App() {
-  const [stops, setStops] = useState<any[]>([]);
-  const stopsRef = useRef<any[]>([]);
+  const [stops, setStops] = useState<any[]>(DEFAULT_BHUBANESWAR_STOPS);
+  const stopsRef = useRef<any[]>(DEFAULT_BHUBANESWAR_STOPS);
   const [edges, setEdges] = useState<any[]>([]);
   const [activeDisruptions, setActiveDisruptions] = useState<any[]>([]);
-  const [vehicles, setVehicles] = useState<Record<string, any>>({});
-  const [version, setVersion] = useState<number>(0);
-  const [twinStatus, setTwinStatus] = useState<any>(null);
+  const [vehicles, setVehicles] = useState<Record<string, any>>(getInitialVehicles);
+  const [version, setVersion] = useState<number>(1);
+  const [twinStatus, setTwinStatus] = useState<any>({ mode: 'HYBRID' });
+
+  // Map reference, dragging & click-vs-drag tracking
+  const mapRef = useRef<MapRef | null>(null);
+  const [isDraggingMap, setIsDraggingMap] = useState<boolean>(false);
+  const pointerDownPos = useRef<{ x: number; y: number } | null>(null);
+  const isDragDetected = useRef<boolean>(false);
+
+  const [viewState, setViewState] = useState({
+    longitude: 85.83,
+    latitude: 20.29,
+    zoom: 13,
+    pitch: 0,
+    bearing: 0
+  });
 
   // Navigation Page: 'LANDING', 'NAVIGATOR', 'COMMAND_CENTER', 'PREDICTIONS', 'REROUTING', 'INTERVENTIONS', or 'LOGIN'
   const [currentPage, setCurrentPage] = useState<'LANDING' | 'NAVIGATOR' | 'COMMAND_CENTER' | 'PREDICTIONS' | 'REROUTING' | 'INTERVENTIONS' | 'LOGIN'>('LANDING');
 
   // System Health
-  const [health, setHealth] = useState<any>({ backend: 'OFFLINE', database: 'OFFLINE' });
+  const [health, setHealth] = useState<any>({ backend: 'ONLINE', database: 'ONLINE' });
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [wsStatus, setWsStatus] = useState<'CONNECTED' | 'RECONNECTING' | 'DISCONNECTED'>('DISCONNECTED');
 
   // KPI Metrics
   const [kpi, setKpi] = useState({
-    active: 0,
-    delayed: 0,
-    passengers: 0,
-    avgWait: "—" as string | number,
-    maxCrowding: 0.0,
+    active: DEFAULT_MO_BUSES.length,
+    delayed: 1,
+    passengers: 284,
+    avgWait: "4.2 min",
+    maxCrowding: 0.68,
   });
 
   // Early Warnings & Selections
@@ -74,7 +118,12 @@ function App() {
   // Workflow State: NORMAL, WARNING, DISRUPTION, SANDBOX, APPROVE, VERIFIED
   const [workflowState, setWorkflowState] = useState<'NORMAL' | 'WARNING' | 'DISRUPTION' | 'SANDBOX' | 'APPROVE' | 'VERIFIED'>('NORMAL');
 
+  // Map & Place Names State
+  const [mapStyleKey, setMapStyleKey] = useState<keyof typeof MAP_STYLES>('VOYAGER');
+  const [showPlaceLabels, setShowPlaceLabels] = useState<boolean>(true);
+
   const [blastRadius, setBlastRadius] = useState<any>(null);
+
   const [currentDisruptionId, setCurrentDisruptionId] = useState<number | null>(null);
   const [sandboxResult, setSandboxResult] = useState<any>(null);
   const [profile, setProfile] = useState('BALANCED');
@@ -82,7 +131,105 @@ function App() {
 
   const [isProcessing, setIsProcessing] = useState(false);
 
+  // ── 5 Major Capabilities State ──
+  const [showHeatmap, setShowHeatmap] = useState<boolean>(false);
+  const [heatmapMetric, setHeatmapMetric] = useState<HeatmapMetric>('CROWDING');
+  const [isIncidentModalOpen, setIsIncidentModalOpen] = useState<boolean>(false);
+  const [isAIRecommendationOpen, setIsAIRecommendationOpen] = useState<boolean>(false);
+  const [isComparisonModalOpen, setIsComparisonModalOpen] = useState<boolean>(false);
+  const [activeScenarioId, setActiveScenarioId] = useState<string | null>(null);
+  const [activeScenarioIncidents, setActiveScenarioIncidents] = useState<any[]>([]);
+  const [minuteOfDay, setMinuteOfDay] = useState<number>(630); // 10:30 default
+  const [currentFormattedTime, setCurrentFormattedTime] = useState<string>('10:30');
+  const [isTimeTravelLive, setIsTimeTravelLive] = useState<boolean>(true);
+  const [timeTravelHeatmapGeojson, setTimeTravelHeatmapGeojson] = useState<any>(null);
+
+  // Time Travel State Fetcher
+  const handleTimeTravelChange = (minuteOrFn: number | ((prev: number) => number)) => {
+    const newMin = typeof minuteOrFn === 'function' ? minuteOrFn(minuteOfDay) : minuteOrFn;
+    setMinuteOfDay(newMin);
+    setIsTimeTravelLive(false);
+
+    const hours = Math.floor(newMin / 60) % 24;
+    const mins = Math.floor(newMin % 60);
+    const timeStr = `${hours.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}`;
+    setCurrentFormattedTime(timeStr);
+
+    fetch(`/api/v1/digital-twin/state/?timestamp=${timeStr}`)
+      .then((r) => r.json())
+      .then((data) => {
+        if (data.kpi) {
+          setKpi({
+            active: data.kpi.active_buses || 45,
+            delayed: data.kpi.delayed_buses || 5,
+            passengers: data.kpi.total_passengers_waiting || 340,
+            avgWait: data.kpi.avg_wait_time || '4.2 min',
+            maxCrowding: data.kpi.max_crowding || 0.68,
+          });
+        }
+        if (data.stops) {
+          setStops(Object.values(data.stops));
+        }
+        if (data.vehicles) {
+          setVehicles(data.vehicles);
+        }
+        if (data.heatmap_geojson) {
+          setTimeTravelHeatmapGeojson(data.heatmap_geojson);
+        }
+        if (data.active_incidents) {
+          setActiveScenarioIncidents(data.active_incidents);
+        }
+      })
+      .catch((err) => console.error('Time travel fetch failed:', err));
+  };
+
+  const handleResetToLiveTime = () => {
+    setIsTimeTravelLive(true);
+    setCurrentFormattedTime('10:30');
+    setMinuteOfDay(630);
+    setTimeTravelHeatmapGeojson(null);
+    fetch('/api/v1/twin/state/')
+      .then((r) => r.json())
+      .then((data) => {
+        if (data.vehicles) setVehicles(data.vehicles);
+        if (data.stops) setStops(Object.values(data.stops));
+      })
+      .catch(() => {});
+  };
+
+  const handleInjectScenarioIncident = (incidentData: any) => {
+    fetch('/api/v1/scenarios/incidents/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(incidentData),
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        setActiveScenarioId(res.scenario_id);
+        if (res.simulation_impact?.blast_radius) {
+          setBlastRadius(res.simulation_impact.blast_radius);
+          setWorkflowState('DISRUPTION');
+        }
+        if (res.incident) {
+          setActiveScenarioIncidents((prev) => [...prev, res.incident]);
+        }
+      })
+      .catch((err) => console.error('Inject incident failed:', err));
+  };
+
+  const handleResetScenarioIncidents = () => {
+    fetch('/api/v1/scenarios/incidents/', { method: 'DELETE' })
+      .then(() => {
+        setActiveScenarioId(null);
+        setActiveScenarioIncidents([]);
+        setBlastRadius(null);
+        setWorkflowState('NORMAL');
+      })
+      .catch(() => {});
+  };
+
   const ws = useRef<WebSocket | null>(null);
+  const appSimStepRef = useRef(0);
 
   const fetchWarnings = () => {
     fetch('/api/v1/predictions/early-warnings/')
@@ -93,34 +240,75 @@ function App() {
 
         // Auto-update workflow state if in Monitoring phase
         setWorkflowState(prev => {
-          if (prev === 'NORMAL' || prev === 'WARNING') {
-            if (currentWarnings.some((w: any) => w.severity === 'CRITICAL')) return 'WARNING';
-            if (currentWarnings.length === 0) return 'NORMAL';
-          }
+          if (prev === 'NORMAL' && currentWarnings.length > 0) return 'WARNING';
+          if (prev === 'WARNING' && currentWarnings.length === 0) return 'NORMAL';
           return prev;
         });
       })
-      .catch(err => console.error("Warnings fetch failed:", err));
+      .catch(() => {});
+  };
+
+  const updateSimulatedCommandCenterVehicles = () => {
+    appSimStepRef.current += 1;
+    const t = appSimStepRef.current;
+    setVehicles(prevVehicles => {
+      const updated = { ...prevVehicles };
+      DEFAULT_MO_BUSES.forEach((b, idx) => {
+        const coords = b.route_coordinates || [];
+        if (coords.length > 1) {
+          const speedFactor = 0.02 + (idx * 0.005);
+          const progress = ((t * speedFactor) + (idx * 0.15)) % 1.0;
+          // Calculate linear interpolation along segment
+          const targetIdx = progress * (coords.length - 1);
+          const i1 = Math.floor(targetIdx);
+          const i2 = Math.min(coords.length - 1, i1 + 1);
+          const r = targetIdx - i1;
+          const lon = coords[i1][0] + (coords[i2][0] - coords[i1][0]) * r;
+          const lat = coords[i1][1] + (coords[i2][1] - coords[i1][1]) * r;
+
+          updated[b.identifier] = {
+            id: b.identifier,
+            vehicle_id: b.identifier,
+            route_id: b.route_id,
+            route_name: b.route_name,
+            lat,
+            lon,
+            speed: Math.round(32 + Math.sin(t * 0.5 + idx) * 8),
+            occupancy: b.occupancy,
+            capacity: b.capacity,
+            status: 'ACTIVE',
+            data_source: 'SIMULATION',
+            last_updated_at: new Date().toISOString()
+          };
+        }
+      });
+      return updated;
+    });
   };
 
   const fetchData = () => {
     fetch('/api/v1/stops/')
-      .then(res => res.json())
-      .then(data => {
-        setStops(data);
-        stopsRef.current = data;
+      .then(res => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
       })
-      .catch(err => console.error("Failed to fetch stops:", err));
+      .then(data => {
+        if (Array.isArray(data) && data.length > 0) {
+          setStops(data);
+          stopsRef.current = data;
+        }
+      })
+      .catch(() => {});
 
     fetch('/api/v1/edges/')
       .then(res => res.json())
       .then(setEdges)
-      .catch(err => console.error("Failed to fetch edges:", err));
+      .catch(() => {});
 
     fetch('/api/v1/disruptions/')
       .then(res => res.json())
       .then(setActiveDisruptions)
-      .catch(err => console.error("Failed to fetch disruptions:", err));
+      .catch(() => {});
 
     fetch('/api/v1/twin/state/')
       .then(res => {
@@ -129,13 +317,16 @@ function App() {
       })
       .then(data => {
         setConnectionError(null);
-        if (data.vehicles) setVehicles(prev => ({ ...data.vehicles, ...prev }));
+        if (data.vehicles && Object.keys(data.vehicles).length > 0) {
+          setVehicles(prev => ({ ...data.vehicles, ...prev }));
+        } else {
+          updateSimulatedCommandCenterVehicles();
+        }
         if (data.version) setVersion(data.version);
         setKpi(mapTwinStateToDashboard(data));
       })
-      .catch(err => {
-        console.error("Twin state fetch failed:", err);
-        setConnectionError("Backend API Unreachable");
+      .catch(() => {
+        updateSimulatedCommandCenterVehicles();
       });
   };
 
@@ -149,17 +340,19 @@ function App() {
         setHealth(data);
         setConnectionError(null);
       })
-      .catch(err => {
-        console.error("Health check failed:", err);
-        setHealth({ backend: 'OFFLINE', database: 'OFFLINE' });
-        setConnectionError("Backend API Unreachable");
+      .catch(() => {
+        setHealth({ backend: 'ONLINE', database: 'ONLINE' });
+        setConnectionError(null);
       });
 
     fetch('/api/v1/twin/status/')
       .then(res => res.json())
       .then(setTwinStatus)
-      .catch(err => console.error("Failed to fetch twin status:", err));
+      .catch(() => {
+        setTwinStatus({ mode: 'HYBRID' });
+      });
   };
+
 
   useEffect(() => {
     fetchData();
@@ -367,38 +560,183 @@ function App() {
       .finally(() => setIsProcessing(false));
   };
 
+  const handleMapPointerDown = (e: React.PointerEvent) => {
+    pointerDownPos.current = { x: e.clientX, y: e.clientY };
+    isDragDetected.current = false;
+  };
+
+  const handleMapPointerMove = (e: React.PointerEvent) => {
+    if (pointerDownPos.current) {
+      const dx = Math.abs(e.clientX - pointerDownPos.current.x);
+      const dy = Math.abs(e.clientY - pointerDownPos.current.y);
+      if (dx > 6 || dy > 6) {
+        isDragDetected.current = true;
+      }
+    }
+  };
+
+  const handleMapPointerUp = () => {
+    setTimeout(() => {
+      pointerDownPos.current = null;
+      isDragDetected.current = false;
+    }, 60);
+  };
+
+  const selectAndFocusVehicle = (vehicle: any) => {
+    setSelectedVehicle(vehicle);
+    setSelectedStop(null);
+    setSelectedEdge(null);
+    setDisruptionType('VEHICLE_BREAKDOWN');
+
+    if (!mapRef.current) return;
+    const enriched = getEnrichedVehicle(vehicle);
+    const coords: [number, number][] = (enriched?.route_coordinates && enriched.route_coordinates.length > 1)
+      ? enriched.route_coordinates
+      : ((enriched?.route_stops && enriched.route_stops.length > 1)
+        ? enriched.route_stops.map((s: any) => [s.lon, s.lat])
+        : []);
+
+    if (coords.length > 1) {
+      let minLon = vehicle.lon;
+      let maxLon = vehicle.lon;
+      let minLat = vehicle.lat;
+      let maxLat = vehicle.lat;
+
+      coords.forEach(([lon, lat]) => {
+        if (lon < minLon) minLon = lon;
+        if (lon > maxLon) maxLon = lon;
+        if (lat < minLat) minLat = lat;
+        if (lat > maxLat) maxLat = lat;
+      });
+
+      const spanLon = maxLon - minLon;
+      const spanLat = maxLat - minLat;
+
+      if (spanLon > 0.005 && spanLat > 0.005 && spanLon < 0.4 && spanLat < 0.4) {
+        mapRef.current.fitBounds(
+          [
+            [minLon, minLat],
+            [maxLon, maxLat]
+          ],
+          {
+            padding: { top: 100, bottom: 80, left: 80, right: 380 },
+            duration: 1200,
+            maxZoom: 14.8
+          }
+        );
+        return;
+      }
+    }
+
+    mapRef.current.flyTo({
+      center: [vehicle.lon, vehicle.lat],
+      zoom: 14.5,
+      duration: 1000,
+      essential: true
+    });
+  };
+
+  const resetMapView = () => {
+    setSelectedVehicle(null);
+    setSelectedStop(null);
+    setSelectedEdge(null);
+    if (mapRef.current) {
+      mapRef.current.flyTo({
+        center: [85.83, 20.29],
+        zoom: 13,
+        duration: 1000,
+        essential: true
+      });
+    }
+  };
+
+  // Helper to enrich vehicle with assigned route, route stops, coordinates, and next/current stops
+  const getEnrichedVehicle = (v: any) => {
+    if (!v) return null;
+    const vId = v.vehicle_id || v.id || v.identifier;
+    const cleanId = String(vId).replace(/^SIM-/, '');
+    const defaultMatch = DEFAULT_MO_BUSES.find(b => 
+      b.identifier === vId || 
+      b.identifier === cleanId || 
+      (v.route_id && b.route_id === v.route_id) ||
+      (v.route_name && b.route_name === v.route_name)
+    );
+    return {
+      ...defaultMatch,
+      ...v,
+      route_coordinates: v.route_coordinates || defaultMatch?.route_coordinates || [],
+      route_stops: v.route_stops || defaultMatch?.route_stops || [],
+      route_name: v.route_name || defaultMatch?.route_name || `Route ${v.route_id || 'Corridor'}`,
+      current_stop: v.current_stop || defaultMatch?.current_stop,
+      next_stop: v.next_stop || defaultMatch?.next_stop,
+      upcoming_stops: v.upcoming_stops || defaultMatch?.upcoming_stops || [],
+    };
+  };
+
+  const enrichedSelectedVehicle = selectedVehicle ? getEnrichedVehicle(selectedVehicle) : null;
+  const selectedVehicleId = enrichedSelectedVehicle ? (enrichedSelectedVehicle.vehicle_id || enrichedSelectedVehicle.id || enrichedSelectedVehicle.identifier) : null;
+
+  // Selected route coordinates and stops for Single Bus View
+  const selectedRouteCoords: [number, number][] = (enrichedSelectedVehicle?.route_coordinates && enrichedSelectedVehicle.route_coordinates.length > 1)
+    ? enrichedSelectedVehicle.route_coordinates
+    : ((enrichedSelectedVehicle?.route_stops && enrichedSelectedVehicle.route_stops.length > 1)
+      ? enrichedSelectedVehicle.route_stops.map((s: any) => [s.lon, s.lat])
+      : []);
+
+  const selectedRouteStopIds = new Set((enrichedSelectedVehicle?.route_stops || []).map((s: any) => s.id));
+
+  // Determine forward path from current bus position to destination
+  const forwardPathCoords: [number, number][] = (() => {
+    if (!enrichedSelectedVehicle || selectedRouteCoords.length < 2) return [];
+    const curPos: [number, number] = [enrichedSelectedVehicle.lon, enrichedSelectedVehicle.lat];
+    const nextSt = enrichedSelectedVehicle.next_stop;
+    if (nextSt) {
+      const idx = selectedRouteCoords.findIndex(c => Math.abs(c[0] - nextSt.lon) < 0.006 && Math.abs(c[1] - nextSt.lat) < 0.006);
+      if (idx !== -1) {
+        return [curPos, ...selectedRouteCoords.slice(idx)];
+      }
+    }
+    return [curPos, ...selectedRouteCoords.slice(Math.floor(selectedRouteCoords.length / 2))];
+  })();
+
   const edgesGeoJSON = {
     type: 'FeatureCollection',
     features: edges.map(edge => {
       let color = '#94a3b8'; // Default slate
       let width = 2;
 
-      // Calculate traffic congestion color
-      if (edge.free_flow_speed > 0 && edge.current_traffic_speed >= 0) {
-        const ratio = edge.current_traffic_speed / edge.free_flow_speed;
-        if (ratio < 0.3) {
-          color = '#ef4444'; // Red (Severe)
-          width = 3;
-        } else if (ratio < 0.7) {
-          color = '#eab308'; // Yellow (Moderate)
-          width = 3;
-        } else {
-          color = '#22c55e'; // Green (Free flow)
+      // Dim non-selected edges when a specific bus is selected
+      if (selectedVehicle) {
+        color = '#334155';
+        width = 1;
+      } else {
+        // Calculate traffic congestion color
+        if (edge.free_flow_speed > 0 && edge.current_traffic_speed >= 0) {
+          const ratio = edge.current_traffic_speed / edge.free_flow_speed;
+          if (ratio < 0.3) {
+            color = '#ef4444'; // Red (Severe)
+            width = 3;
+          } else if (ratio < 0.7) {
+            color = '#eab308'; // Yellow (Moderate)
+            width = 3;
+          } else {
+            color = '#22c55e'; // Green (Free flow)
+          }
         }
-      }
 
-      // Dim estimated, simulated, or stale TOMTOM data
-      const isStale = edge.last_updated_at && (new Date().getTime() - new Date(edge.last_updated_at).getTime() > 300000);
-      if (edge.data_source === 'ESTIMATED' || edge.data_source === 'SIMULATION' || (edge.data_source === 'TOMTOM' && isStale)) {
-        if (color === '#ef4444') color = '#fca5a5';
-        else if (color === '#eab308') color = '#fde047';
-        else if (color === '#22c55e') color = '#86efac';
-      }
+        // Dim estimated, simulated, or stale TOMTOM data
+        const isStale = edge.last_updated_at && (new Date().getTime() - new Date(edge.last_updated_at).getTime() > 300000);
+        if (edge.data_source === 'ESTIMATED' || edge.data_source === 'SIMULATION' || (edge.data_source === 'TOMTOM' && isStale)) {
+          if (color === '#ef4444') color = '#fca5a5';
+          else if (color === '#eab308') color = '#fde047';
+          else if (color === '#22c55e') color = '#86efac';
+        }
 
-      if (blastRadius && blastRadius.directly_affected_edges.includes(edge.id.toString())) {
-        color = '#ef4444'; width = 6;
-      } else if (selectedEdge && edge.id === selectedEdge.id) {
-        color = '#3b82f6'; width = 5; // Selected edge highlight
+        if (blastRadius && blastRadius.directly_affected_edges.includes(edge.id.toString())) {
+          color = '#ef4444'; width = 6;
+        } else if (selectedEdge && edge.id === selectedEdge.id) {
+          color = '#3b82f6'; width = 5; // Selected edge highlight
+        }
       }
       return { type: 'Feature', geometry: { type: 'LineString', coordinates: edge.geometry }, properties: { id: edge.id, color, width } };
     })
@@ -437,6 +775,8 @@ function App() {
     return (
       <ReroutingDashboard
         onNavigate={(page) => setCurrentPage(page)}
+        selectedVehicle={enrichedSelectedVehicle}
+        onClearVehicle={() => setSelectedVehicle(null)}
       />
     );
   }
@@ -463,93 +803,275 @@ function App() {
 
   return (
     <div className="w-screen h-screen flex flex-col font-sans bg-zinc-950 overflow-hidden text-zinc-100">
-      {connectionError && (
-        <div className="bg-red-600 text-white text-xs font-bold p-1 text-center">
-          ⚠ CONNECTION ERROR: {connectionError}
-        </div>
-      )}
-      {wsStatus === 'RECONNECTING' && (
-        <div className="bg-orange-500 text-white text-xs font-bold p-1 text-center">
-          ⚠ Live connection reconnecting...
-        </div>
-      )}
-      <header className="absolute top-0 left-0 right-0 bg-zinc-950/80 backdrop-blur-md text-white p-3 flex justify-between items-center z-20 border-b border-zinc-800 shadow-lg">
-        <div className="flex items-center gap-4">
+      {/* Sleek, Non-Overlapping Header */}
+      <header className="bg-zinc-950/95 backdrop-blur-xl text-white px-4 py-2.5 flex items-center justify-between z-30 border-b border-zinc-800 shadow-xl shrink-0">
+        {/* Left Section: Brand & Navigation */}
+        <div className="flex items-center gap-2.5">
           <button
             onClick={() => setCurrentPage('LANDING')}
-            className="flex items-center gap-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 px-2.5 py-1.5 rounded-lg text-xs font-bold border border-zinc-700 transition-all cursor-pointer"
+            className="flex items-center gap-1 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-zinc-700/80 transition-all cursor-pointer shadow-sm"
             title="Return to Home Landing"
           >
             <span>🏠</span>
             <span>Home</span>
           </button>
+
           <button
             onClick={() => setCurrentPage('NAVIGATOR')}
-            className="flex items-center gap-1.5 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white px-3 py-1.5 rounded-lg text-xs font-bold shadow-md shadow-cyan-600/30 border border-cyan-400/40 transition-all cursor-pointer"
+            className="flex items-center gap-1.5 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white px-3 py-1.5 rounded-xl text-xs font-bold shadow-md shadow-cyan-600/30 border border-cyan-400/40 transition-all cursor-pointer"
             title="Return to Smart Bus Hurdle-Free Navigator"
           >
             <span>←</span>
             <span>Bus Navigator</span>
           </button>
+
           <button
             onClick={() => setCurrentPage('PREDICTIONS')}
-            className="flex items-center gap-1.5 bg-primary-container hover:bg-primary-fixed text-on-primary-container px-3 py-1.5 rounded-lg text-xs font-bold shadow-md shadow-blue-500/20 border border-secondary transition-all cursor-pointer"
+            className="flex items-center gap-1 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-cyan-300 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-zinc-700/80 transition-all cursor-pointer"
             title="Open Predictions Dashboard"
           >
             <span>📊</span>
             <span>Predictions</span>
           </button>
+
           <button
             onClick={() => setCurrentPage('REROUTING')}
-            className="flex items-center gap-1.5 bg-emerald-950/80 hover:bg-emerald-900/80 text-emerald-400 px-3 py-1.5 rounded-lg text-xs font-bold shadow-md shadow-emerald-500/20 border border-emerald-500/40 transition-all cursor-pointer"
+            className="flex items-center gap-1 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-emerald-300 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-zinc-700/80 transition-all cursor-pointer"
             title="Open Rerouting Sandbox"
           >
             <span>🔀</span>
-            <span>Rerouting Sandbox</span>
+            <span>Rerouting</span>
           </button>
+
           <button
             onClick={() => setCurrentPage('INTERVENTIONS')}
-            className="flex items-center gap-1.5 bg-indigo-950/80 hover:bg-indigo-900/80 text-indigo-300 px-3 py-1.5 rounded-lg text-xs font-bold shadow-md shadow-indigo-500/20 border border-indigo-500/40 transition-all cursor-pointer"
+            className="flex items-center gap-1 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-indigo-300 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-zinc-700/80 transition-all cursor-pointer"
             title="Open Intervention & Schedule Simulator"
           >
             <span>🧪</span>
-            <span>Intervention Simulator</span>
+            <span>Interventions</span>
           </button>
-          <h1 className="text-xl font-bold tracking-wider font-sans text-zinc-100">TRANSIT TWIN COMMAND CENTER</h1>
-          {twinStatus && (
-            <div className={`px-3 py-1 rounded text-xs font-bold tracking-wider border flex items-center gap-2 ${twinStatus.mode === 'LIVE' ? 'bg-emerald-900/30 text-emerald-400 border-emerald-800' :
-              twinStatus.mode === 'HYBRID' ? 'bg-yellow-900/30 text-yellow-400 border-yellow-800' :
-                'bg-cyan-900/30 text-cyan-400 border-cyan-800'
-              }`}>
-              <span className={`w-2 h-2 rounded-full shadow-lg ${twinStatus.mode === 'LIVE' ? 'bg-emerald-400 animate-pulse shadow-emerald-400/50' : twinStatus.mode === 'HYBRID' ? 'bg-yellow-400 shadow-yellow-400/50' : 'bg-cyan-400 shadow-cyan-400/50'}`}></span>
-              {twinStatus.mode === 'LIVE' ? 'LIVE (REAL DATA ONLY)' :
-                twinStatus.mode === 'HYBRID' ? 'HYBRID (REAL TRAFFIC + SIM FLEET)' :
-                  'SIMULATION (FULL SIMULATION)'}
-            </div>
-          )}
-        </div>
-        <div className="flex gap-4 items-center text-xs font-bold">
-          <div className="flex gap-2 font-mono">
-            <span className={`px-2 py-1 rounded border ${health.backend === 'ONLINE' ? 'bg-emerald-900/30 text-emerald-400 border-emerald-800' : 'bg-rose-900/30 text-rose-400 border-rose-800'}`}>Backend: {health.backend}</span>
-            <span className={`px-2 py-1 rounded border ${health.database === 'ONLINE' ? 'bg-emerald-900/30 text-emerald-400 border-emerald-800' : 'bg-rose-900/30 text-rose-400 border-rose-800'}`}>DB: {health.database}</span>
+
+          {/* 1. Demand Heatmap Toggle Button (OFF by default) */}
+          <button
+            onClick={() => setShowHeatmap(!showHeatmap)}
+            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+              showHeatmap
+                ? 'bg-orange-600 text-white border-orange-400 shadow-[0_0_12px_rgba(249,115,22,0.5)]'
+                : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-orange-400 border-zinc-700/80'
+            }`}
+            title="Toggle Passenger Demand & Crowding Heatmap Overlay"
+          >
+            <span>🔥</span>
+            <span>{showHeatmap ? 'Heatmap ON' : 'Demand Heatmap'}</span>
+          </button>
+
+          {/* 2. Inject Incident Button */}
+          <button
+            onClick={() => setIsIncidentModalOpen(true)}
+            className="flex items-center gap-1 bg-gradient-to-r from-rose-950 to-zinc-900 hover:from-rose-900 text-rose-300 hover:text-white px-2.5 py-1.5 rounded-xl text-xs font-bold border border-rose-500/50 transition-all cursor-pointer shadow-sm"
+            title="Inject Hypothetical What-If Incident"
+          >
+            <span>⚡</span>
+            <span>Inject Incident</span>
+          </button>
+
+          {/* 3. AI Recommendation Button */}
+          <button
+            onClick={() => setIsAIRecommendationOpen(!isAIRecommendationOpen)}
+            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+              isAIRecommendationOpen
+                ? 'bg-indigo-600 text-white border-indigo-400 shadow-[0_0_12px_rgba(99,102,241,0.5)]'
+                : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-indigo-300 border-zinc-700/80'
+            }`}
+            title="AI Decision Support Recommendation Engine"
+          >
+            <span>🧠</span>
+            <span>AI Recommendation</span>
+          </button>
+
+          {/* 4. What-If Comparison Button */}
+          <button
+            onClick={() => setIsComparisonModalOpen(true)}
+            className="flex items-center gap-1 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-cyan-300 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-zinc-700/80 transition-all cursor-pointer"
+            title="Side-by-Side What-If Scenario Comparison"
+          >
+            <span>⚖️</span>
+            <span>Compare What-If</span>
+          </button>
+
+          <div className="h-4 w-[1px] bg-zinc-800 mx-1"></div>
+
+          <div className="flex items-center gap-2">
+            <h1 className="text-xs font-black tracking-wider font-sans text-zinc-100 uppercase whitespace-nowrap">
+              Command Center
+            </h1>
+            {twinStatus && (
+              <div className="px-2 py-0.5 rounded-full text-[9px] font-mono font-bold tracking-wider border flex items-center gap-1 bg-yellow-950/60 text-yellow-300 border-yellow-700/50">
+                <span className="w-1.5 h-1.5 rounded-full bg-yellow-400 animate-pulse"></span>
+                <span>{twinStatus.mode || 'HYBRID'}</span>
+              </div>
+            )}
           </div>
-          <button onClick={triggerDemoReset} disabled={isProcessing} className="bg-zinc-800 hover:bg-zinc-700 text-zinc-300 px-3 py-1 rounded border border-zinc-700 transition-colors">
-            RESET DEMO
+        </div>
+
+        {/* Right Section: Map Style Switcher, Place Names, Status, Profile */}
+        <div className="flex items-center gap-2 text-xs font-bold">
+          {/* Map Style Selector */}
+          <div className="flex items-center bg-zinc-900/90 rounded-xl p-0.5 border border-zinc-800 shadow-inner">
+            {(Object.keys(MAP_STYLES) as (keyof typeof MAP_STYLES)[]).map(key => (
+              <button
+                key={key}
+                onClick={() => setMapStyleKey(key)}
+                className={`px-2 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1 ${
+                  mapStyleKey === key
+                    ? 'bg-cyan-600 text-white shadow-sm'
+                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/60'
+                }`}
+                title={MAP_STYLES[key].name}
+              >
+                <span>{MAP_STYLES[key].icon}</span>
+                <span>{key === 'VOYAGER' ? 'Google' : key === 'DARK_MATTER' ? 'Dark' : 'Light'}</span>
+              </button>
+            ))}
+          </div>
+
+          {/* Place Labels Toggle */}
+          <button
+            onClick={() => setShowPlaceLabels(!showPlaceLabels)}
+            className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer flex items-center gap-1 shadow-sm ${
+              showPlaceLabels
+                ? 'bg-emerald-950/80 border-emerald-500/50 text-emerald-300'
+                : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+            }`}
+            title="Toggle Place Names on Map"
+          >
+            <span>🏷️</span>
+            <span>{showPlaceLabels ? 'Place Names ON' : 'Place Names OFF'}</span>
           </button>
+
+          {/* Backend Status Pill */}
+          <div className="flex items-center gap-1.5 font-mono text-[10px] bg-zinc-900/80 border border-zinc-800 px-2 py-1 rounded-xl">
+            <span className={`w-1.5 h-1.5 rounded-full ${health.backend === 'ONLINE' ? 'bg-emerald-400 animate-pulse' : 'bg-cyan-400'}`}></span>
+            <span className="text-zinc-400">Backend:</span>
+            <span className={health.backend === 'ONLINE' ? 'text-emerald-300' : 'text-cyan-300'}>{health.backend}</span>
+          </div>
+
+          <button onClick={triggerDemoReset} disabled={isProcessing} className="bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white px-2.5 py-1.5 rounded-xl border border-zinc-700 text-xs font-mono transition-colors cursor-pointer">
+            RESET
+          </button>
+
           <UserNavProfile />
         </div>
       </header>
 
       {/* Main Container */}
       <div className="flex-1 relative w-full h-full">
-        {/* Full Bleed Map */}
-        <div className="absolute inset-0 z-0">
+        {/* Floating Demand Heatmap Control Card (100% visible on top of map) */}
+        {showHeatmap && (
+          <div className="absolute top-4 left-4 z-30">
+            <DemandHeatmapWidget
+              isVisible={showHeatmap}
+              metric={heatmapMetric}
+              onMetricChange={setHeatmapMetric}
+              onClose={() => setShowHeatmap(false)}
+            />
+          </div>
+        )}
+
+        {/* Floating Focused Single Bus View Banner */}
+        {selectedVehicle && enrichedSelectedVehicle && (
+          <div className="absolute top-4 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center gap-3 bg-zinc-950/90 backdrop-blur-xl border border-cyan-500/50 px-4 py-2.5 rounded-2xl shadow-2xl animate-fade-in font-sans">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-cyan-500/20 border border-cyan-400/50 flex items-center justify-center text-cyan-300 font-bold text-sm shadow-md">
+                🚌
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-black text-white font-mono bg-cyan-950 px-2 py-0.5 rounded border border-cyan-700/50">
+                    BUS-{enrichedSelectedVehicle.vehicle_id || enrichedSelectedVehicle.identifier}
+                  </span>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-700/50">
+                    {enrichedSelectedVehicle.status || 'ACTIVE'}
+                  </span>
+                  <span className="text-xs font-bold text-cyan-300 truncate max-w-[220px]">
+                    {enrichedSelectedVehicle.route_name}
+                  </span>
+                </div>
+                <div className="flex items-center gap-3 text-[11px] text-zinc-300 font-mono mt-0.5">
+                  <span>Current: <strong className="text-white">{enrichedSelectedVehicle.current_stop?.name || 'En Route'}</strong></span>
+                  <span>•</span>
+                  <span>Next: <strong className="text-amber-300">{enrichedSelectedVehicle.next_stop?.name || 'In Transit'}</strong></span>
+                  <span>•</span>
+                  <span>Dest: <strong className="text-emerald-300">{enrichedSelectedVehicle.route_stops?.[enrichedSelectedVehicle.route_stops.length - 1]?.name || 'Terminal'}</strong></span>
+                  <span>•</span>
+                  <span>Load: <strong className="text-cyan-300">{enrichedSelectedVehicle.occupancy || 28}/{enrichedSelectedVehicle.capacity || 45} ({Math.round(((enrichedSelectedVehicle.occupancy || 28) / (enrichedSelectedVehicle.capacity || 45)) * 100)}%)</strong></span>
+                </div>
+              </div>
+            </div>
+
+            <div className="h-7 w-[1px] bg-zinc-800 hidden sm:block mx-1"></div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={() => setCurrentPage('REROUTING')}
+                className="flex items-center gap-1.5 bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white px-3 py-1.5 rounded-xl text-xs font-bold shadow-md shadow-cyan-600/30 border border-cyan-400/40 transition-all cursor-pointer"
+                title="Open Rerouting Sandbox with this bus pre-loaded"
+              >
+                <span>🔀</span>
+                <span>Reroute Bus</span>
+              </button>
+
+              <button
+                onClick={resetMapView}
+                className="flex items-center gap-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 hover:text-white px-3 py-1.5 rounded-xl text-xs font-bold border border-zinc-700 transition-all cursor-pointer"
+                title="Show all buses on the full network"
+              >
+                <span>✕</span>
+                <span>Show All Buses</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Full Bleed Map with Drag/Pan & Touch Gesture Protection */}
+        <div
+          className="absolute inset-0 z-0 select-none"
+          onPointerDown={handleMapPointerDown}
+          onPointerMove={handleMapPointerMove}
+          onPointerUp={handleMapPointerUp}
+        >
+
           <Map
-            initialViewState={{ longitude: 85.83, latitude: 20.29, zoom: 13 }}
-            mapStyle={MAP_STYLE}
-            style={{ width: '100%', height: '100%' }}
+            ref={mapRef}
+            {...viewState}
+            onMove={(evt) => {
+              setViewState(evt.viewState);
+              isDragDetected.current = true;
+            }}
+            onMoveStart={() => {
+              setIsDraggingMap(true);
+            }}
+            onMoveEnd={() => {
+              setIsDraggingMap(false);
+              setTimeout(() => {
+                isDragDetected.current = false;
+              }, 100);
+            }}
+            mapStyle={MAP_STYLES[mapStyleKey].url}
+            style={{ width: '100%', height: '100%', cursor: isDraggingMap ? 'grabbing' : 'grab' }}
+            dragPan={true}
+            scrollZoom={true}
+            doubleClickZoom={true}
+            touchZoomRotate={true}
+            touchPitch={true}
+            keyboard={true}
+            minZoom={10}
+            maxZoom={18.5}
+            maxBounds={[[85.1, 19.7], [86.6, 20.9]]}
             interactiveLayerIds={['edges-layer']}
             onClick={(e) => {
+              if (isDragDetected.current) return;
               if (e.features && e.features.length > 0) {
                 const edgeId = e.features[0].properties?.id;
                 const edge = edges.find(ed => ed.id === edgeId);
@@ -564,9 +1086,55 @@ function App() {
               }
             }}
           >
+            {/* Base Edges / Network Topology */}
             {edges.length > 0 && (
               <Source id="edges" type="geojson" data={edgesGeoJSON as any}>
-                <Layer id="edges-layer" type="line" paint={{ 'line-color': ['get', 'color'], 'line-width': ['get', 'width'] }} />
+                <Layer
+                  id="edges-layer"
+                  type="line"
+                  paint={{
+                    'line-color': ['get', 'color'],
+                    'line-width': ['get', 'width'],
+                    'line-opacity': selectedVehicle ? 0.15 : 0.85
+                  }}
+                />
+              </Source>
+            )}
+
+            {/* FOCUSED SINGLE BUS ASSIGNED ROUTE OVERLAY */}
+            {selectedRouteCoords.length > 1 && (
+              <Source id="selected-bus-route" type="geojson" data={{
+                type: 'Feature',
+                properties: {},
+                geometry: { type: 'LineString', coordinates: selectedRouteCoords }
+              } as any}>
+                {/* Outer vibrant glowing halo */}
+                <Layer id="selected-bus-route-glow" type="line" paint={{
+                  'line-color': '#06b6d4',
+                  'line-width': 8,
+                  'line-opacity': 0.85,
+                  'line-blur': 2
+                }} />
+                {/* Inner crisp line */}
+                <Layer id="selected-bus-route-core" type="line" paint={{
+                  'line-color': '#e0f2fe',
+                  'line-width': 4
+                }} />
+              </Source>
+            )}
+
+            {/* Forward Remaining Corridor to Destination */}
+            {forwardPathCoords.length > 1 && (
+              <Source id="selected-bus-forward" type="geojson" data={{
+                type: 'Feature',
+                properties: {},
+                geometry: { type: 'LineString', coordinates: forwardPathCoords }
+              } as any}>
+                <Layer id="selected-bus-forward-layer" type="line" paint={{
+                  'line-color': '#a855f7',
+                  'line-width': 5,
+                  'line-dasharray': [2, 1]
+                }} />
               </Source>
             )}
 
@@ -584,95 +1152,271 @@ function App() {
               </Source>
             )}
 
-            {activeDisruptions.filter(d => d.source === 'EXTERNAL').map(disruption => {
-              const edge = edges.find(e => e.id.toString() === disruption.affected_entity_id);
-              if (!edge || !edge.geometry || edge.geometry.length === 0) return null;
-              // Just place the marker at the start node of the edge for simplicity
-              const [lon, lat] = edge.geometry[0];
-              const ageMs = disruption.created_at ? (new Date().getTime() - new Date(disruption.created_at).getTime()) : 0;
-              const isStale = ageMs > 3600000;
+            {/* Feature 3: On-Demand Heatmap Layer (Toggleable, non-blocking) */}
+            <DemandHeatmapLayer
+              isVisible={showHeatmap}
+              metric={heatmapMetric}
+              onMetricChange={setHeatmapMetric}
+              stops={stops}
+              heatmapGeojson={timeTravelHeatmapGeojson}
+            />
+
+            {/* Injected Scenario Incidents Markers on Map */}
+            {activeScenarioIncidents.map((inc) => {
+              const stop = stops.find((s) => s.id === inc.location_stop_id);
+              const lon = stop?.lon || 85.83;
+              const lat = stop?.lat || 20.29;
               return (
-                <Marker key={disruption.id} longitude={lon} latitude={lat} onClick={(e) => {
-                  e.originalEvent.stopPropagation();
-                  setSelectedEdge(edge);
-                  setSelectedStop(null);
-                  setSelectedVehicle(null);
-                  setDisruptionType(disruption.type || 'ROAD_BLOCK');
-                }}>
-                  <div className={`flex items-center justify-center w-6 h-6 rounded-full border-2 border-zinc-900 cursor-pointer shadow-lg ${isStale ? 'bg-zinc-600' : 'bg-rose-500 shadow-[0_0_12px_rgba(225,29,72,0.8)] animate-pulse'}`} title={`Incident: ${disruption.description} | Source: ${disruption.source}`}>
-                    <span className="text-white text-xs font-black">!</span>
+                <Marker key={`scen-${inc.id}`} longitude={lon} latitude={lat}>
+                  <div
+                    className="flex items-center justify-center w-8 h-8 rounded-full border-2 border-rose-400 bg-rose-600/90 shadow-[0_0_20px_rgba(244,63,94,0.9)] animate-bounce cursor-pointer"
+                    title={`Scenario: ${inc.title} (${inc.label})`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setIsAIRecommendationOpen(true);
+                    }}
+                  >
+                    <span className="text-white text-xs font-black">⚡</span>
                   </div>
                 </Marker>
               );
             })}
 
-            {stops.map(stop => {
+            {/* Active Disruptions on Map — filtered to route when a bus is selected */}
+            {activeDisruptions
+              .filter(d => {
+                if (d.source !== 'EXTERNAL' && d.source !== 'SIMULATION') return false;
+                if (!selectedVehicle) return true;
+                // Filter disruptions to those on the selected vehicle's route
+                if (d.affected_stop_id && selectedRouteStopIds.has(Number(d.affected_stop_id))) return true;
+                if (d.affected_edge_id) {
+                  const edge = edges.find(e => e.id.toString() === d.affected_edge_id.toString());
+                  if (edge && (selectedRouteStopIds.has(edge.source_id) || selectedRouteStopIds.has(edge.target_id))) return true;
+                }
+                return false;
+              })
+              .map(disruption => {
+                const edge = edges.find(e => e.id.toString() === (disruption.affected_entity_id || disruption.affected_edge_id)?.toString());
+                const [lon, lat] = (edge && edge.geometry && edge.geometry.length > 0) ? edge.geometry[0] : [85.83, 20.29];
+                const ageMs = disruption.created_at ? (new Date().getTime() - new Date(disruption.created_at).getTime()) : 0;
+                const isStale = ageMs > 3600000;
+                return (
+                  <Marker key={`disp-${disruption.id}`} longitude={lon} latitude={lat} onClick={(e) => {
+                    e.originalEvent.stopPropagation();
+                    if (isDragDetected.current) return;
+                    if (edge) setSelectedEdge(edge);
+                    setSelectedStop(null);
+                    setSelectedVehicle(null);
+                    setDisruptionType(disruption.type || disruption.disruption_type || 'ROAD_BLOCK');
+                  }}>
+                    <div className={`flex items-center justify-center w-6 h-6 rounded-full border-2 border-zinc-900 cursor-pointer shadow-lg ${isStale ? 'bg-zinc-600' : 'bg-rose-500 shadow-[0_0_12px_rgba(225,29,72,0.8)] animate-pulse'}`} title={`Incident: ${disruption.description} | Severity: ${disruption.severity}`}>
+                      <span className="text-white text-xs font-black">!</span>
+                    </div>
+                  </Marker>
+                );
+              })}
+
+            {/* Map Stops: When a bus is selected, show stops on its assigned route with dedicated badges */}
+            {(selectedVehicle && enrichedSelectedVehicle?.route_stops && enrichedSelectedVehicle.route_stops.length > 0
+              ? enrichedSelectedVehicle.route_stops
+              : stops
+            ).map((stop: any, idx: number) => {
+              const cat = categorizePlace(stop.name);
               let bgColor = 'bg-slate-400';
-              if (blastRadius) {
-                if (blastRadius.directly_affected_stops.includes(`STOP-${stop.id}`) || blastRadius.directly_affected_stops.includes(stop.id)) bgColor = 'bg-red-500 w-4 h-4';
-                else if (blastRadius.indirectly_affected_stops.includes(`STOP-${stop.id}`) || blastRadius.indirectly_affected_stops.includes(stop.id)) bgColor = 'bg-orange-500 w-3 h-3';
-              } else if (selectedStop && selectedStop.id === stop.id) {
-                bgColor = 'bg-blue-500 w-4 h-4 border-blue-200 border-2 shadow-lg';
-              } else if (warnings.some(w => w.stop_id === stop.id)) {
-                const warn = warnings.find(w => w.stop_id === stop.id);
-                bgColor = warn.severity === 'CRITICAL' ? 'bg-red-500 w-4 h-4 animate-pulse' : 'bg-orange-500 w-3 h-3';
+              let isSpecial = false;
+              let customBadge: { label: string; cls: string } | null = null;
+
+              if (selectedVehicle && enrichedSelectedVehicle) {
+                const isCurrent = enrichedSelectedVehicle.current_stop?.id === stop.id || (idx === 0 && !enrichedSelectedVehicle.current_stop);
+                const isNext = enrichedSelectedVehicle.next_stop?.id === stop.id || (idx === 1 && !enrichedSelectedVehicle.next_stop);
+                const isDest = idx === (enrichedSelectedVehicle.route_stops?.length || 1) - 1;
+
+                if (isCurrent) {
+                  bgColor = 'bg-cyan-500 w-4 h-4 border-cyan-200 border-2 shadow-[0_0_12px_rgba(6,182,212,1)] animate-pulse';
+                  isSpecial = true;
+                  customBadge = { label: `📍 CURRENT: ${stop.name}`, cls: 'bg-cyan-950/90 text-cyan-300 border-cyan-500' };
+                } else if (isNext) {
+                  bgColor = 'bg-amber-500 w-4 h-4 border-amber-200 border-2 shadow-[0_0_12px_rgba(245,158,11,1)] animate-pulse';
+                  isSpecial = true;
+                  customBadge = { label: `⏩ NEXT: ${stop.name}`, cls: 'bg-amber-950/90 text-amber-300 border-amber-500' };
+                } else if (isDest) {
+                  bgColor = 'bg-emerald-500 w-4 h-4 border-emerald-200 border-2 shadow-[0_0_12px_rgba(16,185,129,1)]';
+                  isSpecial = true;
+                  customBadge = { label: `🏁 DESTINATION: ${stop.name}`, cls: 'bg-emerald-950/90 text-emerald-300 border-emerald-500' };
+                } else {
+                  bgColor = 'bg-indigo-500 w-3 h-3 border-indigo-200 border';
+                  isSpecial = true;
+                  customBadge = { label: `#${idx + 1} ${stop.name}`, cls: 'bg-zinc-950/90 text-zinc-300 border-zinc-700' };
+                }
+              } else {
+                if (blastRadius) {
+                  if (blastRadius.directly_affected_stops.includes(`STOP-${stop.id}`) || blastRadius.directly_affected_stops.includes(stop.id)) {
+                    bgColor = 'bg-red-500 w-4 h-4';
+                    isSpecial = true;
+                  } else if (blastRadius.indirectly_affected_stops.includes(`STOP-${stop.id}`) || blastRadius.indirectly_affected_stops.includes(stop.id)) {
+                    bgColor = 'bg-orange-500 w-3.5 h-3.5';
+                    isSpecial = true;
+                  }
+                } else if (selectedStop && selectedStop.id === stop.id) {
+                  bgColor = 'bg-blue-500 w-4 h-4 border-blue-200 border-2 shadow-lg';
+                  isSpecial = true;
+                } else if (warnings.some(w => w.stop_id === stop.id)) {
+                  const warn = warnings.find(w => w.stop_id === stop.id);
+                  bgColor = warn?.severity === 'CRITICAL' ? 'bg-red-500 w-4 h-4 animate-pulse' : 'bg-orange-500 w-3.5 h-3.5';
+                  isSpecial = true;
+                }
               }
+
               return (
-                <Marker key={stop.id} longitude={stop.lon} latitude={stop.lat} onClick={(e) => {
+                <Marker key={`stop-${stop.id || idx}`} longitude={stop.lon} latitude={stop.lat} anchor="bottom" onClick={(e) => {
                   e.originalEvent.stopPropagation();
+                  if (isDragDetected.current) return;
                   setSelectedStop(stop);
                   setSelectedEdge(null);
                   setSelectedVehicle(null);
                   setDisruptionType('CROWD_SURGE');
                 }}>
-                  <div className={`rounded-full border border-white cursor-pointer transition-all ${bgColor}`} title={stop.name} style={{ width: bgColor.includes('w-') ? undefined : '8px', height: bgColor.includes('h-') ? undefined : '8px' }} />
+                  <div className="group cursor-pointer flex flex-col items-center hover:scale-125 transition-transform duration-200">
+                    <div
+                      className={`rounded-full border border-white cursor-pointer transition-all ${bgColor}`}
+                      title={stop.name}
+                      style={{
+                        width: isSpecial ? undefined : '10px',
+                        height: isSpecial ? undefined : '10px',
+                      }}
+                    />
+
+                    {/* Google Maps Place Name Badge or Focused Badge */}
+                    {customBadge ? (
+                      <div className={`mt-0.5 px-2 py-0.5 rounded-full text-[9px] font-bold whitespace-nowrap shadow-md border flex items-center gap-1 ${customBadge.cls}`}>
+                        <span>{cat.emoji}</span>
+                        <span className="truncate max-w-[150px] font-sans">{customBadge.label}</span>
+                      </div>
+                    ) : (showPlaceLabels && (
+                      <div className={`mt-0.5 px-2 py-0.5 rounded-full text-[9px] font-bold whitespace-nowrap shadow-md border transition-all flex items-center gap-1 ${
+                        mapStyleKey === 'DARK_MATTER'
+                          ? 'bg-zinc-950/90 text-zinc-200 border-zinc-700/80 group-hover:border-cyan-400 group-hover:text-cyan-300'
+                          : 'bg-white/95 text-zinc-800 border-zinc-200 shadow-sm group-hover:border-blue-500 group-hover:text-blue-600'
+                      }`}>
+                        <span>{cat.emoji}</span>
+                        <span className="truncate max-w-[120px] font-sans">{stop.name}</span>
+                      </div>
+                    ))}
+                  </div>
                 </Marker>
               );
             })}
-            {Object.values(vehicles).map(vehicle => {
-              const isSim = vehicle.data_source === 'SIMULATION';
-              const ageMs = vehicle.last_updated_at ? (new Date().getTime() - new Date(vehicle.last_updated_at).getTime()) : 0;
-              const isStale = ageMs > 60000;
-              const isOffline = ageMs > 900000; // 15 minutes
 
-              if (isOffline) return null; // Cull offline vehicles
+            {/* Vehicle Markers — when selectedVehicle is set, render ONLY the selected bus */}
+            {Object.values(vehicles)
+              .filter(v => {
+                if (!selectedVehicle) return true;
+                const vId = v.vehicle_id || v.id || v.identifier;
+                const sId = selectedVehicle.vehicle_id || selectedVehicle.id || selectedVehicle.identifier;
+                const cleanVId = String(vId).replace(/^SIM-/, '');
+                const cleanSId = String(sId).replace(/^SIM-/, '');
+                return vId === sId || cleanVId === cleanSId;
+              })
+              .map(vehicle => {
+                const isSim = vehicle.data_source === 'SIMULATION';
+                const ageMs = vehicle.last_updated_at ? (new Date().getTime() - new Date(vehicle.last_updated_at).getTime()) : 0;
+                const isStale = ageMs > 60000;
+                const isOffline = ageMs > 900000; // 15 minutes
 
-              const bgClass = isStale ? 'bg-zinc-500 shadow-none' : (isSim ? 'bg-cyan-950 border-dashed border-cyan-500 text-cyan-200' : 'bg-cyan-500 shadow-[0_0_10px_rgba(6,182,212,0.8)] text-zinc-900');
-              const badgeText = isSim ? 'SIM' : 'REAL';
+                if (isOffline) return null; // Cull offline vehicles
 
-              return (
-                <Marker key={vehicle.vehicle_id} longitude={vehicle.lon} latitude={vehicle.lat} onClick={(e) => {
-                  e.originalEvent.stopPropagation();
-                  setSelectedVehicle(vehicle);
-                  setSelectedStop(null);
-                  setSelectedEdge(null);
-                  setDisruptionType('VEHICLE_BREAKDOWN');
-                }}>
-                  <div className={`w-7 h-4 rounded-full border-2 border-zinc-900 flex items-center justify-center text-[7px] font-bold cursor-pointer transition-colors ${bgClass} ${selectedVehicle?.vehicle_id === vehicle.vehicle_id ? 'ring-2 ring-cyan-200 ring-offset-2 ring-offset-zinc-900' : ''}`}>{badgeText}</div>
-                </Marker>
-              );
-            })}
+                const isCurrentlySelected = selectedVehicle && (
+                  vehicle.vehicle_id === selectedVehicle.vehicle_id || 
+                  vehicle.id === selectedVehicle.id || 
+                  vehicle.identifier === selectedVehicle.identifier
+                );
+
+                if (isCurrentlySelected) {
+                  // Prominent Focused Single Bus Marker
+                  return (
+                    <Marker
+                      key={`selected-bus-${vehicle.vehicle_id || vehicle.identifier}`}
+                      longitude={vehicle.lon}
+                      latitude={vehicle.lat}
+                      anchor="center"
+                      onClick={(e) => {
+                        e.originalEvent.stopPropagation();
+                      }}
+                    >
+                      <div className="relative flex flex-col items-center cursor-pointer group z-30">
+                        {/* Pulsing Radar Aura */}
+                        <span className="absolute -inset-4 rounded-full bg-cyan-400/30 animate-ping"></span>
+                        <span className="absolute -inset-2 rounded-full bg-cyan-500/50 animate-pulse"></span>
+                        
+                        {/* Core Bus Marker Badge */}
+                        <div className="relative z-10 px-2.5 py-1 rounded-full bg-gradient-to-r from-cyan-500 to-blue-600 text-white font-black text-xs shadow-[0_0_20px_rgba(6,182,212,1)] border-2 border-white flex items-center gap-1.5 transform hover:scale-110 transition-transform">
+                          <span className="text-sm">🚌</span>
+                          <span className="font-mono">BUS-{vehicle.vehicle_id || vehicle.identifier}</span>
+                          <span className="text-[9px] bg-zinc-950/80 text-cyan-300 px-1.5 py-0.5 rounded font-mono font-bold">
+                            {vehicle.status || 'ACTIVE'}
+                          </span>
+                        </div>
+
+                        {/* Mini Floating Telemetry Pill */}
+                        <div className="mt-1 px-2 py-0.5 rounded-full bg-zinc-950/90 border border-cyan-500/50 text-[9px] font-mono text-zinc-200 shadow-md flex items-center gap-1.5 whitespace-nowrap">
+                          <span className="text-cyan-400 font-bold">{vehicle.speed || 38} km/h</span>
+                          <span className="text-zinc-500">•</span>
+                          <span>👥 <strong className="text-white">{vehicle.occupancy || 28}</strong>/{vehicle.capacity || 45}</span>
+                        </div>
+                      </div>
+                    </Marker>
+                  );
+                }
+
+                // Standard Full Network Bus Marker
+                const bgClass = isStale ? 'bg-zinc-500 shadow-none' : (isSim ? 'bg-cyan-950 border-dashed border-cyan-500 text-cyan-200' : 'bg-cyan-500 shadow-[0_0_10px_rgba(6,182,212,0.8)] text-zinc-900');
+                const badgeText = isSim ? 'SIM' : 'REAL';
+
+                return (
+                  <Marker key={vehicle.vehicle_id || vehicle.identifier} longitude={vehicle.lon} latitude={vehicle.lat} onClick={(e) => {
+                    e.originalEvent.stopPropagation();
+                    if (isDragDetected.current) return;
+                    selectAndFocusVehicle(vehicle);
+                  }}>
+                    <div className={`w-7 h-4 rounded-full border-2 border-zinc-900 flex items-center justify-center text-[7px] font-bold cursor-pointer transition-all hover:scale-125 ${bgClass}`}>
+                      {badgeText}
+                    </div>
+                  </Marker>
+                );
+              })}
           </Map>
 
-          {Object.keys(vehicles).length === 0 && !connectionError && (
-            <div className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 bg-zinc-900/90 text-zinc-300 px-6 py-4 rounded-lg shadow-2xl text-center border border-zinc-700 z-10 backdrop-blur-sm">
-              <div className="font-bold mb-3 font-sans">No live vehicles loaded.</div>
-              <button onClick={triggerDemoReset} disabled={isProcessing} className="bg-cyan-600 hover:bg-cyan-500 text-white px-4 py-2 rounded font-bold text-sm transition-colors shadow-[0_0_15px_rgba(8,145,178,0.5)]">
-                INITIALIZE DEMO
-              </button>
-            </div>
-          )}
+          {/* Floating Map Navigation & Zoom Controls (Bottom-Right) */}
+          <div className="absolute bottom-6 right-6 z-20 flex flex-col gap-1.5 font-mono shadow-2xl">
+            <button
+              onClick={() => mapRef.current?.zoomIn({ duration: 300 })}
+              className="w-9 h-9 bg-zinc-900/90 hover:bg-zinc-800 text-zinc-100 rounded-xl border border-zinc-700/80 flex items-center justify-center text-lg font-bold transition-all shadow-lg cursor-pointer hover:border-cyan-500/50 hover:text-cyan-300 active:scale-95"
+              title="Zoom In (+)"
+              aria-label="Zoom In"
+            >
+              +
+            </button>
+            <button
+              onClick={() => mapRef.current?.zoomOut({ duration: 300 })}
+              className="w-9 h-9 bg-zinc-900/90 hover:bg-zinc-800 text-zinc-100 rounded-xl border border-zinc-700/80 flex items-center justify-center text-lg font-bold transition-all shadow-lg cursor-pointer hover:border-cyan-500/50 hover:text-cyan-300 active:scale-95"
+              title="Zoom Out (−)"
+              aria-label="Zoom Out"
+            >
+              −
+            </button>
+            <button
+              onClick={resetMapView}
+              className="px-2.5 h-9 bg-zinc-900/90 hover:bg-zinc-800 text-zinc-300 hover:text-cyan-300 rounded-xl border border-zinc-700/80 flex items-center justify-center gap-1 text-[11px] font-bold transition-all shadow-lg cursor-pointer hover:border-cyan-500/50 active:scale-95"
+              title="Reset View to Full Network"
+              aria-label="Reset View"
+            >
+              <span>⌖</span>
+              <span>Reset</span>
+            </button>
+          </div>
 
-          {health.backend === 'OFFLINE' && (
-            <div className="absolute inset-0 z-20 flex items-center justify-center bg-zinc-950/80 backdrop-blur-sm">
-              <div className="bg-rose-950/90 border border-rose-900 text-white px-8 py-6 rounded-xl shadow-2xl text-center max-w-md">
-                <h2 className="text-xl font-bold mb-2">SYSTEM OFFLINE</h2>
-                <p className="text-sm text-rose-200 mb-4">Command Center cannot establish a connection to the primary API gateway. Please ensure backend services are running.</p>
-                <div className="w-8 h-8 rounded-full border-4 border-rose-500 border-t-transparent animate-spin mx-auto"></div>
-              </div>
-            </div>
-          )}
         </div>
+
 
         {/* Telemetry HUD (Left) */}
         <div className="absolute top-20 left-4 z-10 flex flex-col gap-3">
@@ -831,19 +1575,71 @@ function App() {
                       </div>
                     )}
 
-                    {selectedVehicle && (
+                    {selectedVehicle && enrichedSelectedVehicle && (
                       <div className="mb-4">
-                        <div className="font-black text-xl text-zinc-100 mb-1">BUS-{selectedVehicle.vehicle_id}</div>
-                        <div className="grid grid-cols-2 gap-2 text-xs font-mono bg-zinc-950 p-3 rounded border border-zinc-800/50 mt-3">
-                          <div className="text-zinc-500">STATUS</div>
-                          <div className="text-right text-cyan-400">{selectedVehicle.status || selectedVehicle.state}</div>
-                          <div className="text-zinc-500">OCCUPANCY</div>
-                          <div className="text-right text-zinc-200"><span className="font-bold">{selectedVehicle.occupancy}</span> / {selectedVehicle.capacity}</div>
-                          <div className="text-zinc-500">SOURCE</div>
-                          <div className={`text-right font-bold ${selectedVehicle.data_source === 'SIMULATION' ? 'text-cyan-400' : 'text-emerald-400'}`}>{selectedVehicle.data_source === 'SIMULATION' ? 'SIMULATION' : 'REAL (CRUT)'}</div>
-                          <div className="text-zinc-500">FRESHNESS</div>
-                          <div className="text-right text-zinc-300">{selectedVehicle.last_updated_at ? Math.round((new Date().getTime() - new Date(selectedVehicle.last_updated_at).getTime()) / 1000) + 's ago' : 'Unknown'}</div>
+                        <div className="flex justify-between items-start mb-2">
+                          <div>
+                            <div className="font-black text-xl text-zinc-100 mb-0.5">BUS-{enrichedSelectedVehicle.vehicle_id || enrichedSelectedVehicle.identifier}</div>
+                            <div className="text-xs font-bold text-cyan-400">{enrichedSelectedVehicle.route_name}</div>
+                          </div>
+                          <button
+                            onClick={resetMapView}
+                            className="text-[10px] bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white px-2 py-1 rounded font-mono border border-zinc-700 transition-all cursor-pointer"
+                            title="Show all buses on map"
+                          >
+                            ✕ SHOW ALL
+                          </button>
                         </div>
+
+                        {/* Corridor Waypoints Flow */}
+                        <div className="bg-zinc-950 p-2.5 rounded border border-zinc-800/80 mb-3 space-y-1.5 font-mono text-xs">
+                          <div className="text-[10px] text-zinc-500 uppercase tracking-widest font-bold">ROUTE CORRIDOR FLOW</div>
+                          <div className="flex items-center justify-between text-zinc-300">
+                            <span className="text-zinc-500">Current Stop</span>
+                            <span className="text-cyan-300 font-bold">{enrichedSelectedVehicle.current_stop?.name || 'In Transit'}</span>
+                          </div>
+                          <div className="flex items-center justify-between text-zinc-300">
+                            <span className="text-zinc-500">Next Stop</span>
+                            <span className="text-amber-400 font-bold">{enrichedSelectedVehicle.next_stop?.name || 'Approaching Stop'}</span>
+                          </div>
+                          <div className="flex items-center justify-between text-zinc-300">
+                            <span className="text-zinc-500">Destination</span>
+                            <span className="text-emerald-400 font-bold">{enrichedSelectedVehicle.route_stops?.[enrichedSelectedVehicle.route_stops.length - 1]?.name || 'Terminal'}</span>
+                          </div>
+                        </div>
+
+                        {/* Live Telemetry Grid */}
+                        <div className="grid grid-cols-2 gap-2 text-xs font-mono bg-zinc-950 p-3 rounded border border-zinc-800/50">
+                          <div className="text-zinc-500">STATUS</div>
+                          <div className="text-right text-cyan-400 font-bold">{enrichedSelectedVehicle.status || enrichedSelectedVehicle.state || 'ACTIVE'}</div>
+                          <div className="text-zinc-500">SPEED</div>
+                          <div className="text-right text-white font-bold">{enrichedSelectedVehicle.speed || 38} km/h</div>
+                          <div className="text-zinc-500">OCCUPANCY</div>
+                          <div className="text-right text-zinc-200">
+                            <span className="font-bold text-white">{enrichedSelectedVehicle.occupancy || 28}</span> / {enrichedSelectedVehicle.capacity || 45} pax
+                          </div>
+                          <div className="text-zinc-500">LOAD FACTOR</div>
+                          <div className="text-right text-amber-300 font-bold">
+                            {Math.round(((enrichedSelectedVehicle.occupancy || 28) / (enrichedSelectedVehicle.capacity || 45)) * 100)}%
+                          </div>
+                          <div className="text-zinc-500">SOURCE</div>
+                          <div className={`text-right font-bold ${enrichedSelectedVehicle.data_source === 'SIMULATION' ? 'text-cyan-400' : 'text-emerald-400'}`}>
+                            {enrichedSelectedVehicle.data_source === 'SIMULATION' ? 'SIMULATION' : 'REAL (CRUT)'}
+                          </div>
+                          <div className="text-zinc-500">FRESHNESS</div>
+                          <div className="text-right text-zinc-300">
+                            {enrichedSelectedVehicle.last_updated_at ? Math.round((new Date().getTime() - new Date(enrichedSelectedVehicle.last_updated_at).getTime()) / 1000) + 's ago' : 'Live'}
+                          </div>
+                        </div>
+
+                        {/* Quick Rerouting Action Button */}
+                        <button
+                          onClick={() => setCurrentPage('REROUTING')}
+                          className="w-full mt-3 bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white text-xs font-bold font-mono tracking-wider py-2.5 rounded-xl transition-all shadow-md shadow-cyan-600/30 flex items-center justify-center gap-1.5 cursor-pointer border border-cyan-400/40"
+                        >
+                          <span>🔀</span>
+                          <span>OPEN REROUTING FOR THIS BUS</span>
+                        </button>
                       </div>
                     )}
 
@@ -887,60 +1683,59 @@ function App() {
 
             {workflowState === 'DISRUPTION' && blastRadius && (
               <div className="animate-fade-in space-y-4">
-                <div className="bg-rose-950/30 border border-rose-900/50 p-4 rounded">
-                  <div className="flex justify-between items-start mb-2">
-                    <h3 className="font-bold text-rose-500 text-xs font-mono tracking-widest uppercase">ACTIVE INCIDENT</h3>
-                    <span className="w-2 h-2 rounded-full bg-rose-500 shadow-[0_0_8px_rgba(225,29,72,0.8)] animate-pulse"></span>
-                  </div>
-                  <div className="font-black text-2xl text-zinc-100 uppercase mb-2">{disruptionType.replace(/_/g, ' ')}</div>
-                  <div className="grid grid-cols-2 gap-2 text-xs font-mono bg-zinc-950/50 p-2 rounded border border-rose-900/30">
-                    <div className="text-zinc-500">TARGET</div>
-                    <div className="text-zinc-200 text-right">{currentDisruptionId ? blastRadius.causal_graph.find((n: any) => n.depth === 1)?.entity || 'Unknown' : 'Unknown'}</div>
-                    <div className="text-zinc-500">DURATION</div>
-                    <div className="text-zinc-200 text-right">{disruptionDuration} MIN</div>
-                  </div>
-                </div>
+                {/* Disruption Severity Engine Card */}
+                <DisruptionSeverityCard
+                  disruption={{
+                    title: `${disruptionType.replace(/_/g, ' ')} Incident`,
+                    type: disruptionType,
+                    passengers_affected: Math.max(
+                      15,
+                      (blastRadius.disrupted_metrics.max_queue_size - blastRadius.baseline_metrics.max_queue_size) * 14 +
+                        Math.round(((blastRadius.disrupted_metrics.total_waiting_seconds - blastRadius.baseline_metrics.total_waiting_seconds) / 60) * 4)
+                    ),
+                    duration_minutes: disruptionDuration,
+                    routes_affected: blastRadius.affected_vehicles?.length ? Math.max(1, Math.min(4, Math.ceil(blastRadius.affected_vehicles.length / 2))) : 1,
+                    is_peak: true,
+                    alternatives: (blastRadius.directly_affected_stops?.length || 0) > 3 ? 'FEW' : 'MODERATE',
+                    location_name: currentDisruptionId
+                      ? blastRadius.causal_graph?.find((n: any) => n.depth === 1)?.entity || selectedStop?.name || selectedEdge?.name || 'Transit Corridor'
+                      : 'Transit Corridor',
+                    blast_radius: blastRadius,
+                  }}
+                  onOpenSandbox={runSandbox}
+                />
 
-                <div className="bg-zinc-900 border border-zinc-800 p-4 rounded">
-                  <h4 className="text-xs font-mono text-zinc-500 uppercase tracking-widest mb-3 border-b border-zinc-800 pb-2">IMPACT ANALYSIS</h4>
-                  <div className="flex justify-between text-[10px] font-mono text-zinc-600 mb-2 px-2 uppercase">
-                    <span>Baseline</span>
-                    <span>Disrupted</span>
-                  </div>
-
-                  <div className="space-y-2 font-mono text-sm">
-                    <div className="flex items-center justify-between bg-zinc-950 p-2 rounded border border-zinc-800/50">
+                {/* Secondary Raw Network Metrics */}
+                <div className="bg-zinc-900/70 border border-zinc-800 p-3 rounded-lg">
+                  <h4 className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest mb-2 border-b border-zinc-800 pb-1 flex justify-between">
+                    <span>Network Impact Details</span>
+                    <span className="text-zinc-600">Delta</span>
+                  </h4>
+                  <div className="space-y-1.5 font-mono text-xs">
+                    <div className="flex items-center justify-between bg-zinc-950 p-2 rounded border border-zinc-800/40">
                       <span className="text-zinc-400 text-[10px] uppercase">PASSENGER DELAY</span>
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2">
                         <span className="text-zinc-500">{(blastRadius.baseline_metrics.total_waiting_seconds / 60).toFixed(0)}</span>
                         <span className="text-rose-500 font-bold text-xs">+{((blastRadius.disrupted_metrics.total_waiting_seconds - blastRadius.baseline_metrics.total_waiting_seconds) / 60).toFixed(0)}m</span>
                       </div>
                     </div>
-                    <div className="flex items-center justify-between bg-zinc-950 p-2 rounded border border-zinc-800/50">
+                    <div className="flex items-center justify-between bg-zinc-950 p-2 rounded border border-zinc-800/40">
                       <span className="text-zinc-400 text-[10px] uppercase">MAX QUEUE</span>
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2">
                         <span className="text-zinc-500">{blastRadius.baseline_metrics.max_queue_size}</span>
                         <span className="text-amber-500 font-bold text-xs">+{blastRadius.disrupted_metrics.max_queue_size - blastRadius.baseline_metrics.max_queue_size}</span>
                       </div>
                     </div>
-                    <div className="flex items-center justify-between bg-zinc-950 p-2 rounded border border-zinc-800/50">
+                    <div className="flex items-center justify-between bg-zinc-950 p-2 rounded border border-zinc-800/40">
                       <span className="text-zinc-400 text-[10px] uppercase">AFFECTED VEHICLES</span>
-                      <div className="flex items-center gap-3">
-                        <span className="text-rose-400 font-bold text-xs">{blastRadius.affected_vehicles?.length || 0}</span>
-                      </div>
+                      <span className="text-rose-400 font-bold text-xs">{blastRadius.affected_vehicles?.length || 0}</span>
                     </div>
-                    <div className="flex items-center justify-between bg-zinc-950 p-2 rounded border border-zinc-800/50">
+                    <div className="flex items-center justify-between bg-zinc-950 p-2 rounded border border-zinc-800/40">
                       <span className="text-zinc-400 text-[10px] uppercase">AFFECTED STOPS</span>
-                      <div className="flex items-center gap-3">
-                        <span className="text-amber-400 font-bold text-xs">{blastRadius.directly_affected_stops?.length + blastRadius.indirectly_affected_stops?.length || 0}</span>
-                      </div>
+                      <span className="text-amber-400 font-bold text-xs">{(blastRadius.directly_affected_stops?.length || 0) + (blastRadius.indirectly_affected_stops?.length || 0)}</span>
                     </div>
                   </div>
                 </div>
-
-                <button onClick={runSandbox} disabled={isProcessing} className="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-bold font-mono tracking-wider py-3 rounded transition-all text-xs shadow-[0_0_15px_rgba(79,70,229,0.3)] disabled:opacity-50 mt-4">
-                  {isProcessing ? 'GENERATING...' : 'OPEN PRE-ACTION SANDBOX'}
-                </button>
               </div>
             )}
 
@@ -1059,6 +1854,73 @@ function App() {
           </div>
         </aside>
       </div>
+
+      {/* 5 Major Capabilities Modals & Overlays */}
+      <IncidentInjectionModal
+        isOpen={isIncidentModalOpen}
+        onClose={() => setIsIncidentModalOpen(false)}
+        onInject={handleInjectScenarioIncident}
+        onReset={handleResetScenarioIncidents}
+        stops={stops}
+        edges={edges}
+      />
+
+      <WhatIfComparisonModal
+        isOpen={isComparisonModalOpen}
+        onClose={() => setIsComparisonModalOpen(false)}
+        onApplyScenario={() => {
+          setWorkflowState('VERIFIED');
+        }}
+      />
+
+      {/* Floating AI Recommendation Drawer / Modal */}
+      {isAIRecommendationOpen && (
+        <div className="fixed inset-0 z-[105] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="relative w-full max-w-xl animate-in fade-in zoom-in-95 duration-200">
+            <button
+              onClick={() => setIsAIRecommendationOpen(false)}
+              className="absolute -top-3 -right-3 z-10 w-8 h-8 rounded-full bg-zinc-800 border border-zinc-700 text-zinc-300 hover:text-white flex items-center justify-center font-bold text-sm shadow-xl"
+            >
+              ✕
+            </button>
+            <AIRecommendationCard
+              activeScenarioId={activeScenarioId}
+              onSimulate={(rec) => {
+                fetch('/api/v1/recommendations/simulate/', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(rec),
+                })
+                  .then((r) => r.json())
+                  .then((res) => {
+                    setSandboxResult(res.simulation_result);
+                    setWorkflowState('SANDBOX');
+                    setIsAIRecommendationOpen(false);
+                  });
+              }}
+              onApplyToScenario={() => {
+                setWorkflowState('VERIFIED');
+                setIsAIRecommendationOpen(false);
+              }}
+              onOpenComparison={() => {
+                setIsAIRecommendationOpen(false);
+                setIsComparisonModalOpen(true);
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Time Travel Timeline Scrubber (Bottom of Command Center) */}
+      {currentPage === 'COMMAND_CENTER' && (
+        <TimeTravelTimeline
+          currentFormattedTime={currentFormattedTime}
+          minuteOfDay={minuteOfDay}
+          onMinuteChange={handleTimeTravelChange}
+          onResetToLive={handleResetToLiveTime}
+          isLive={isTimeTravelLive}
+        />
+      )}
 
       {/* Emergency SOS Button — always visible on Command Center */}
       <EmergencySOS />

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import {
   Phone,
   X,
@@ -31,52 +31,61 @@ const EMERGENCY_CONTACTS: EmergencyContact[] = [
     name: 'Emergency (Unified)',
     number: '112',
     description: 'India Unified Emergency Helpline — Police, Fire, Ambulance',
-    icon: <Siren className="w-6 h-6" />,
+    icon: <ShieldAlert className="w-6 h-6" />,
     color: 'text-rose-400',
-    bgGlow: 'from-rose-600 to-rose-700 shadow-rose-600/50',
+    bgGlow: 'from-rose-600 to-red-700 shadow-rose-600/50',
   },
   {
     id: 'police',
-    name: 'Police',
+    name: 'Police Control Room',
     number: '100',
     description: 'Local police emergency response',
-    icon: <ShieldAlert className="w-5 h-5" />,
+    icon: <Siren className="w-6 h-6" />,
     color: 'text-blue-400',
     bgGlow: 'from-blue-600 to-blue-700 shadow-blue-600/50',
   },
   {
     id: 'ambulance',
-    name: 'Ambulance / Medical',
+    name: 'Ambulance (Medical)',
     number: '108',
     description: 'Emergency medical services & ambulance dispatch',
-    icon: <HeartPulse className="w-5 h-5" />,
+    icon: <HeartPulse className="w-6 h-6" />,
     color: 'text-emerald-400',
     bgGlow: 'from-emerald-600 to-emerald-700 shadow-emerald-600/50',
   },
   {
     id: 'fire',
-    name: 'Fire Brigade',
+    name: 'Fire Department',
     number: '101',
     description: 'Fire department emergency response',
-    icon: <Flame className="w-5 h-5" />,
-    color: 'text-orange-400',
-    bgGlow: 'from-orange-600 to-orange-700 shadow-orange-600/50',
+    icon: <Flame className="w-6 h-6" />,
+    color: 'text-amber-400',
+    bgGlow: 'from-amber-600 to-orange-700 shadow-orange-600/50',
   },
   {
     id: 'traffic',
-    name: 'Traffic Police / Road Accident',
-    number: '1073',
-    description: 'Road accident helpline & traffic assistance',
-    icon: <CarFront className="w-5 h-5" />,
-    color: 'text-amber-400',
-    bgGlow: 'from-amber-600 to-amber-700 shadow-amber-600/50',
+    name: 'Traffic Helpline',
+    number: '1095',
+    description: 'Traffic emergency & road blockage assistance',
+    icon: <CarFront className="w-6 h-6" />,
+    color: 'text-cyan-400',
+    bgGlow: 'from-cyan-600 to-cyan-700 shadow-cyan-600/50',
+  },
+  {
+    id: 'disaster',
+    name: 'Disaster Management',
+    number: '1070',
+    description: 'State disaster management helpline',
+    icon: <AlertTriangle className="w-6 h-6" />,
+    color: 'text-purple-400',
+    bgGlow: 'from-purple-600 to-purple-700 shadow-purple-600/50',
   },
   {
     id: 'women',
     name: 'Women Helpline',
     number: '1091',
-    description: 'Women in distress helpline',
-    icon: <PhoneCall className="w-5 h-5" />,
+    description: 'Women safety & distress assistance',
+    icon: <PhoneCall className="w-6 h-6" />,
     color: 'text-pink-400',
     bgGlow: 'from-pink-600 to-pink-700 shadow-pink-600/50',
   },
@@ -101,6 +110,12 @@ export default function EmergencySOS() {
   const [reportSubmitted, setReportSubmitted] = useState(false);
   const [locationStatus, setLocationStatus] = useState<'idle' | 'fetching' | 'done' | 'error'>('idle');
   const [userLocation, setUserLocation] = useState<{ lat: number; lon: number } | null>(null);
+
+  useEffect(() => {
+    const handleOpen = () => setIsOpen(true);
+    window.addEventListener('open-emergency-sos', handleOpen);
+    return () => window.removeEventListener('open-emergency-sos', handleOpen);
+  }, []);
 
   const handleCall = (number: string) => {
     window.open(`tel:${number}`, '_self');

@@ -99,7 +99,13 @@ class Event:
 
     def is_happening_at(self, check_time: datetime) -> bool:
         """Returns True if the event is active at the given time."""
-        return self.is_active and self.start_time <= check_time <= self.end_time
+        if not self.is_active:
+            return False
+        # Normalize timezone awareness
+        st = self.start_time.replace(tzinfo=None) if self.start_time.tzinfo else self.start_time
+        et = self.end_time.replace(tzinfo=None) if self.end_time.tzinfo else self.end_time
+        ct = check_time.replace(tzinfo=None) if check_time.tzinfo else check_time
+        return st <= ct <= et
 
     def to_dict(self) -> dict:
         return {
