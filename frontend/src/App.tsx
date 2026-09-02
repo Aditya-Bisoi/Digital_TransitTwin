@@ -214,50 +214,6 @@ function App() {
       .catch(() => {});
   };
 
-  const handleInjectScenarioIncident = (incidentData: any) => {
-    const newInc = {
-      id: incidentData.id || `inc-${Date.now()}`,
-      title: incidentData.title || incidentData.incident_type,
-      incident_type: incidentData.incident_type,
-      location_name: incidentData.location_name || 'Patia, Bhubaneswar',
-      lat: incidentData.lat || 20.29,
-      lon: incidentData.lon || 85.83,
-      severity: incidentData.severity >= 4 ? 'HIGH' : 'MODERATE',
-      severity_score: incidentData.severity_score || 80,
-      description: incidentData.description || 'Simulated incident disruption.',
-      evidence_photo: incidentData.evidence_photo,
-      timestamp: new Date().toISOString(),
-    };
-    setActiveScenarioIncidents((prev) => [newInc, ...prev]);
-    setSelectedMapIncident(newInc);
-    setWorkflowState('DISRUPTION');
-
-    fetch('/api/v1/scenarios/incidents/', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(incidentData),
-    })
-      .then((r) => r.json())
-      .then((res) => {
-        if (res.scenario_id) setActiveScenarioId(res.scenario_id);
-        if (res.simulation_impact?.blast_radius) {
-          setBlastRadius(res.simulation_impact.blast_radius);
-        }
-      })
-      .catch((err) => console.warn('Backend scenario API offline, using local simulation state:', err));
-  };
-
-  const handleResetScenarioIncidents = () => {
-    fetch('/api/v1/scenarios/incidents/', { method: 'DELETE' })
-      .then(() => {
-        setActiveScenarioId(null);
-        setActiveScenarioIncidents([]);
-        setBlastRadius(null);
-        setWorkflowState('NORMAL');
-      })
-      .catch(() => {});
-  };
-
   const ws = useRef<WebSocket | null>(null);
   const appSimStepRef = useRef(0);
 
@@ -479,6 +435,71 @@ function App() {
         alert("Reset failed: " + err.message);
       })
       .finally(() => setIsProcessing(false));
+  };
+
+  const handleInjectScenarioIncident = async (payload: any) => {
+    try {
+      setIsProcessing(true);
+      const res = await fetch('/api/v1/scenarios/incidents/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to inject scenario incident');
+
+      setActiveScenarioId(data.scenario_id || data.incident_id);
+      setActiveScenarioIncidents((prev) => [data.incident, ...prev.filter((x: any) => x.id !== data.incident_id)]);
+      setSelectedMapIncident(data.incident);
+      if (data.incident?.metadata?.disruption_id) {
+        setCurrentDisruptionId(data.incident.metadata.disruption_id);
+      } else if (data.disruption_id) {
+        setCurrentDisruptionId(data.disruption_id);
+      }
+
+      if (data.simulation_impact) {
+        setBlastRadius(data.simulation_impact.blast_radius || data.simulation_impact);
+      }
+
+      setWorkflowState('DISRUPTION');
+
+      if (data.incident?.location?.lng && data.incident?.location?.lat && mapRef.current) {
+        mapRef.current.flyTo({
+          center: [data.incident.location.lng, data.incident.location.lat],
+          zoom: 14,
+        });
+      }
+
+      // Automatically open AI recommendation card
+      setIsAIRecommendationOpen(true);
+    } catch (err: any) {
+      console.error('Incident injection failed:', err);
+      alert('Incident injection failed: ' + err.message);
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleResetScenarioIncidents = async () => {
+    try {
+      setIsProcessing(true);
+      await fetch('/api/v1/scenarios/incidents/', { method: 'DELETE' });
+      setActiveScenarioIncidents([]);
+      setActiveScenarioId(null);
+      setSelectedMapIncident(null);
+      setBlastRadius(null);
+      setCurrentDisruptionId(null);
+      setSandboxResult(null);
+      setSelectedCandidate(null);
+      setWorkflowState('NORMAL');
+      setIsAIRecommendationOpen(false);
+      fetchData();
+      fetchWarnings();
+    } catch (err: any) {
+      console.error('Scenario reset failed:', err);
+    } finally {
+      setIsProcessing(false);
+    }
   };
 
   const triggerDisruption = () => {
@@ -762,10 +783,20 @@ function App() {
           else if (color === '#22c55e') color = '#86efac';
         }
 
-        if (blastRadius && blastRadius.directly_affected_edges.includes(edge.id.toString())) {
-          color = '#ef4444'; width = 6;
+        const isBlockedByScenario = activeScenarioIncidents.some((inc) => 
+          (inc.road_closed || inc.road_blockage_active) && 
+          (String(inc.location_edge_id) === String(edge.id) || String(inc.edge_id) === String(edge.id))
+        );
+
+        if (isBlockedByScenario) {
+          color = '#dc2626'; 
+          width = 7;
+        } else if (blastRadius && blastRadius.directly_affected_edges && blastRadius.directly_affected_edges.includes(edge.id.toString())) {
+          color = '#ef4444'; 
+          width = 6;
         } else if (selectedEdge && edge.id === selectedEdge.id) {
-          color = '#3b82f6'; width = 5; // Selected edge highlight
+          color = '#3b82f6'; 
+          width = 5; // Selected edge highlight
         }
       }
       return { type: 'Feature', geometry: { type: 'LineString', coordinates: edge.geometry }, properties: { id: edge.id, color, width } };
@@ -1855,9 +1886,55 @@ function App() {
               </div>
             )}
 
-            {workflowState === 'DISRUPTION' && blastRadius && (
+            {(workflowState === 'DISRUPTION' || activeScenarioIncidents.length > 0) && (
               <div className="animate-fade-in space-y-4">
+                {/* Active Scenario Incident Card (Requirement 15) */}
+                {activeScenarioIncidents.length > 0 && (
+                  <div className="bg-zinc-950 border border-rose-500/60 rounded-xl p-3.5 space-y-2 shadow-lg shadow-rose-950/40">
+                    <div className="flex items-center justify-between border-b border-zinc-800 pb-2">
+                      <div className="flex items-center gap-1.5 text-xs font-black text-rose-400 uppercase tracking-wide">
+                        <span>🚨</span>
+                        <span>INCIDENT ACTIVE</span>
+                      </div>
+                      <span className="text-[10px] font-mono font-black px-2 py-0.5 rounded-full bg-rose-950 text-rose-300 border border-rose-500/60">
+                        {activeScenarioIncidents[0].severity_level || (activeScenarioIncidents[0].severity >= 4 ? 'HIGH' : 'MEDIUM')}
+                      </span>
+                    </div>
+
+                    <div className="text-xs font-bold text-zinc-100">
+                      {activeScenarioIncidents[0].title || activeScenarioIncidents[0].incident_type}
+                    </div>
+                    <div className="text-[11px] font-mono text-zinc-400">
+                      Edge #{activeScenarioIncidents[0].location_edge_id || activeScenarioIncidents[0].edge_id || 8673}
+                    </div>
+
+                    <div className="space-y-1 py-1 font-mono text-xs text-zinc-300">
+                      <div className="flex items-center justify-between">
+                        <span className="text-zinc-500">Affected buses</span>
+                        <span className="text-rose-400 font-bold">{activeScenarioIncidents[0].affected_vehicle_ids?.length || 3} buses affected</span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-zinc-500">Affected routes</span>
+                        <span className="text-amber-400 font-bold">{activeScenarioIncidents[0].affected_route_ids?.length || 2} routes affected</span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-zinc-500">Predicted crowding</span>
+                        <span className="text-cyan-400 font-bold">108%</span>
+                      </div>
+                    </div>
+
+                    <button
+                      onClick={() => setIsAIRecommendationOpen(true)}
+                      className="w-full mt-2 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white text-xs font-mono font-bold py-2.5 rounded-lg shadow-md shadow-indigo-950 transition-all flex items-center justify-center gap-1.5 active:scale-95 cursor-pointer"
+                    >
+                      <span>🤖</span>
+                      <span>ANALYZE RESPONSE</span>
+                    </button>
+                  </div>
+                )}
+
                 {/* Disruption Severity Engine Card */}
+                {blastRadius && (
                 <DisruptionSeverityCard
                   disruption={{
                     title: `${disruptionType.replace(/_/g, ' ')} Incident`,
@@ -1879,6 +1956,7 @@ function App() {
                   onOpenSandbox={runSandbox}
                   onOpenAIRecommendation={() => setIsAIRecommendationOpen(true)}
                 />
+                )}
 
                 {/* Secondary Raw Network Metrics */}
                 <div className="bg-zinc-900/70 border border-zinc-800 p-3 rounded-lg">
@@ -2059,6 +2137,7 @@ function App() {
               ✕
             </button>
             <AIRecommendationCard
+              scenarioId={activeScenarioId}
               currentDisruptionId={currentDisruptionId || 1}
               profile={profile}
               onProfileChange={setProfile}

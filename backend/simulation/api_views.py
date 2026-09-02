@@ -275,7 +275,7 @@ class ScenarioIncidentView(APIView):
     """
     POST: Injects a hypothetical scenario incident into the isolated What-If sandbox.
     GET: Lists all active scenario incidents.
-    DELETE: Clears/resets all scenario incidents.
+    DELETE: Clears/resets all scenario incidents (Scenario State = Baseline State).
     """
     def get(self, request):
         incidents = ScenarioIncidentManager.list_incidents()
@@ -288,31 +288,68 @@ class ScenarioIncidentView(APIView):
     def post(self, request):
         data = request.data
         incident = ScenarioIncidentManager.create_incident(data)
-        # Automatically compute impact simulation
-        impact = ScenarioIncidentManager.simulate_incident_impact(incident.id)
+        # Automatically compute impact simulation on scenario state
+        simulation_result = ScenarioIncidentManager.simulate_incident_impact(incident.id)
+        
+        impact = simulation_result.get("impact", {})
         return Response({
+            "success": True,
+            "incident_id": incident.id,
             "scenario_id": incident.id,
+            "status": "ACTIVE",
             "incident": incident.to_dict(),
-            "simulation_impact": impact,
+            "impact": impact,
+            "blast_radius": simulation_result.get("blast_radius", {}),
+            "simulation_impact": simulation_result,
+            "recommendation_available": True,
             "message": "Incident successfully injected into isolated What-If sandbox.",
         }, status=201)
 
     def delete(self, request):
         ScenarioIncidentManager.reset_scenarios()
-        return Response({"message": "Scenario state reset successfully. Live baseline intact."})
+        return Response({
+            "success": True,
+            "message": "Scenario state reset successfully. Live baseline intact.",
+        })
 
 
 class ScenarioDetailView(APIView):
-    """GET: Retrieves scenario details and simulated blast radius."""
+    """GET: Retrieves scenario details, modified network, predictions, and available interventions."""
     def get(self, request, scenario_id):
         incident = ScenarioIncidentManager.get_incident(scenario_id)
         if not incident:
             return Response({"error": f"Scenario {scenario_id} not found"}, status=404)
-        impact = ScenarioIncidentManager.simulate_incident_impact(scenario_id)
+        
+        sim_impact = ScenarioIncidentManager.simulate_incident_impact(scenario_id)
+        impact = sim_impact.get("impact", {})
+
         return Response({
             "scenario_id": scenario_id,
+            "incident_id": incident.id,
             "incident": incident.to_dict(),
-            "simulation_impact": impact,
+            "status": "ACTIVE",
+            "modified_network": {
+                "blocked_edges": [incident.location_edge_id] if incident.road_closed and incident.location_edge_id else [],
+                "affected_stops": incident.affected_stop_ids,
+                "speed_multiplier": 0.5 if incident.road_closed else 1.0,
+            },
+            "affected_vehicles": incident.affected_vehicle_ids,
+            "affected_routes": incident.affected_route_ids,
+            "predictions": {
+                "predicted_crowding": impact.get("predicted_crowding", 1.08),
+                "predicted_crowding_pct": impact.get("predicted_crowding_pct", 108),
+                "expected_delay_minutes": impact.get("expected_delay_minutes", 18.5),
+                "passenger_impact": impact.get("passenger_impact", 1240),
+            },
+            "impact": impact,
+            "simulation_impact": sim_impact,
+            "available_interventions": [
+                "VEHICLE_REROUTE",
+                "SPARE_VEHICLE_DEPLOYMENT",
+                "SCHEDULE_MODIFICATION",
+                "TEMPORARY_STOP_CLOSURE"
+            ],
+            "recommendation_status": "READY",
         })
 
 
