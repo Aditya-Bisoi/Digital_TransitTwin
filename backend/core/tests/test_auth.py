@@ -50,6 +50,7 @@ class TestAuthenticationAPI:
         assert login.status_code == 200
         assert login.json()["user"]["role"] == "PASSENGER"
 
+    @override_settings(DEMO_AUTH_ENABLED=True)
     def test_email_signup_and_login_flow(self):
         # 1. Sign up
         signup_res = self.client.post("/api/v1/auth/signup/", {
