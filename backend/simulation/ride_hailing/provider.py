@@ -112,7 +112,8 @@ class SimulatedRideHailingProvider(RideHailingProvider):
         blocked_locations: List[Tuple[float, float]] = []
 
         for inc in active_incidents:
-            if inc.road_blockage_active or inc.incident_type in ("ROAD_BLOCKAGE", "ACCIDENT", "WEATHER_DISRUPTION"):
+            is_blocked = getattr(inc, "road_closed", False) or getattr(inc, "road_blockage_active", False)
+            if is_blocked or inc.incident_type in ("ROAD_BLOCKAGE", "ROAD_ACCIDENT", "ACCIDENT", "WEATHER_DISRUPTION"):
                 if inc.location_stop_id:
                     blocked_stop_ids.add(inc.location_stop_id)
                     s = Stop.objects.filter(id=inc.location_stop_id).first()

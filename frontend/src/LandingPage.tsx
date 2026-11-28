@@ -7,6 +7,7 @@ interface LandingPageProps {
   onEnterRerouting: () => void;
   onEnterInterventions?: () => void;
   onEnterLogin?: () => void;
+  onEnterAdmin?: () => void;
 }
 
 export default function LandingPage({
@@ -16,6 +17,7 @@ export default function LandingPage({
   onEnterRerouting,
   onEnterInterventions,
   onEnterLogin,
+  onEnterAdmin,
 }: LandingPageProps) {
   return (
     <div className="landing-page bg-background text-on-surface antialiased font-body-md selection:bg-surface-tint/30 selection:text-surface-tint relative min-h-screen">
@@ -49,9 +51,24 @@ export default function LandingPage({
               <button onClick={onEnterInterventions} className="font-label-sm text-secondary hover:text-white transition-colors tracking-wide bg-transparent border-none cursor-pointer">Interventions</button>
             )}
             <button onClick={onEnterCommandCenter} className="font-label-sm text-on-surface-variant hover:text-white transition-colors tracking-wide bg-transparent border-none cursor-pointer">Analytics</button>
+            {onEnterAdmin && (
+              <button onClick={onEnterAdmin} className="font-label-sm text-amber-400 hover:text-amber-300 transition-colors tracking-wide bg-transparent border-none cursor-pointer flex items-center gap-1 font-bold">
+                <span>⚙️</span>
+                <span>Admin</span>
+              </button>
+            )}
           </div>
         </div>
         <div className="flex items-center gap-3">
+          {onEnterAdmin && (
+            <button
+              onClick={onEnterAdmin}
+              className="hidden sm:flex font-label-sm text-amber-400 hover:text-amber-300 transition-colors uppercase tracking-wider bg-amber-950/40 hover:bg-amber-900/60 border border-amber-500/40 px-3 py-1.5 rounded-lg cursor-pointer items-center gap-1.5 text-xs font-semibold"
+            >
+              <span>⚙️</span>
+              <span>Admin</span>
+            </button>
+          )}
           {onEnterLogin && (
             <button
               onClick={onEnterLogin}

@@ -140,7 +140,7 @@ class TimeTravelEngine:
             is_delayed = False
             
             # Check if incident hits this bus
-            if any(inc.affected_vehicle_id == v_id for inc in active_incidents):
+            if any(v_id in (getattr(inc, 'affected_vehicle_ids', None) or []) for inc in active_incidents):
                 is_delayed = True
                 speed_mult = 0.25
 

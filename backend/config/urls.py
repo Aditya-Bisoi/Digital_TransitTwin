@@ -16,6 +16,19 @@ from config.frontend_views import FrontendAppView
 from core.api_navigation_views import BusListForNavigatorView, FindClearRouteView
 from core.api_bus_availability_views import BusAvailabilityView
 from core.api_auth_views import GoogleAuthView, EmailLoginView, EmailSignupView, CurrentUserView
+from core.api_admin_views import (
+    AdminOverviewView,
+    AdminUsersView,
+    AdminIncidentsListView,
+    AdminIncidentDetailView,
+    AdminIncidentApproveView,
+    AdminIncidentRejectView,
+    AdminIncidentRecommendView,
+    AdminIncidentSimulateView,
+    AdminIncidentApplyView,
+    AdminAuditLogView,
+    AdminScenarioResetView,
+)
 from optimization.api_rerouting_views import ReroutingScenariosView, ReroutingCalculateView
 
 from core.api_recommendation_views import RecommendationAnalyzeView
@@ -106,6 +119,19 @@ urlpatterns = [
     path("api/v1/auth/signup/", EmailSignupView.as_view()),
     path("api/v1/auth/login/", EmailLoginView.as_view()),
     path("api/v1/auth/me/", CurrentUserView.as_view()),
+
+    # ── Admin Console Governance APIs ──
+    path("api/v1/admin/overview/", AdminOverviewView.as_view()),
+    path("api/v1/admin/users/", AdminUsersView.as_view()),
+    path("api/v1/admin/incidents/", AdminIncidentsListView.as_view()),
+    path("api/v1/admin/incidents/<str:incident_id>/", AdminIncidentDetailView.as_view()),
+    path("api/v1/admin/incidents/<str:incident_id>/approve/", AdminIncidentApproveView.as_view()),
+    path("api/v1/admin/incidents/<str:incident_id>/reject/", AdminIncidentRejectView.as_view()),
+    path("api/v1/admin/incidents/<str:incident_id>/recommend/", AdminIncidentRecommendView.as_view()),
+    path("api/v1/admin/incidents/<str:incident_id>/simulate/", AdminIncidentSimulateView.as_view()),
+    path("api/v1/admin/incidents/<str:incident_id>/apply/", AdminIncidentApplyView.as_view()),
+    path("api/v1/admin/scenarios/reset/", AdminScenarioResetView.as_view()),
+    path("api/v1/admin/audit-log/", AdminAuditLogView.as_view()),
 ]
 
 from django.views.static import serve

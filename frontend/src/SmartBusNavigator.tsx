@@ -93,6 +93,50 @@ function getPointAlongPolyline(coordinates: [number, number][], progress: number
   return coordinates[coordinates.length - 1];
 }
 
+// Advance a given distance in meters along a road-snapped polyline starting from the closest point to (startLon, startLat)
+function advanceAlongPolyline(
+  coordinates: [number, number][],
+  startLon: number,
+  startLat: number,
+  distMeters: number
+): [number, number] {
+  if (!coordinates || coordinates.length < 2) return [startLon, startLat];
+
+  // Find closest vertex/segment on the road polyline
+  let bestIdx = 0;
+  let minD2 = Infinity;
+  for (let i = 0; i < coordinates.length; i++) {
+    const dx = coordinates[i][0] - startLon;
+    const dy = coordinates[i][1] - startLat;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < minD2) {
+      minD2 = d2;
+      bestIdx = i;
+    }
+  }
+
+  let remainingM = Math.max(0, distMeters);
+  let curLon = coordinates[bestIdx][0];
+  let curLat = coordinates[bestIdx][1];
+  const cosLat = Math.cos((curLat * Math.PI) / 180) || 1;
+
+  for (let i = bestIdx; i < coordinates.length - 1; i++) {
+    const p1 = i === bestIdx ? [curLon, curLat] : coordinates[i];
+    const p2 = coordinates[i + 1];
+    const dLonM = (p2[0] - p1[0]) * 111320 * cosLat;
+    const dLatM = (p2[1] - p1[1]) * 111320;
+    const segM = Math.hypot(dLonM, dLatM);
+    if (segM <= 0.01) continue;
+    if (remainingM <= segM) {
+      const ratio = remainingM / segM;
+      return [p1[0] + ratio * (p2[0] - p1[0]), p1[1] + ratio * (p2[1] - p1[1])];
+    }
+    remainingM -= segM;
+  }
+
+  return coordinates[coordinates.length - 1];
+}
+
 interface BusItem {
   identifier: string;
   vehicle_type: string;
@@ -111,6 +155,7 @@ interface BusItem {
   next_stop: { id: number; name: string; lat: number; lon: number } | null;
   upcoming_stops?: Array<{ id: number; name: string; lat: number; lon: number }>;
   route_stops?: Array<{ id: number; name: string; lat: number; lon: number }>;
+  route_coordinates?: [number, number][];
 }
 
 interface StopItem {
@@ -797,18 +842,25 @@ export default function SmartBusNavigator({
       const elapsedSec = (performance.now() - ref.time) / 1000;
 
       if (ref.speed_ms > 0 && elapsedSec > 0) {
-        // Convert heading to radians (geographic bearing: 0=North, 90=East)
-        const headingRad = (ref.heading_deg * Math.PI) / 180;
-        // Distance traveled in meters since last server update
-        const distM = ref.speed_ms * elapsedSec;
-        // Convert meters to approximate lat/lon deltas
-        const dLat = (distM * Math.cos(headingRad)) / 111320;
-        const dLon = (distM * Math.sin(headingRad)) / (111320 * Math.cos((ref.lat * Math.PI) / 180));
+        const distM = ref.speed_ms * Math.min(elapsedSec, 3.5);
+        const roadPath =
+          (selectedBus.route_coordinates && selectedBus.route_coordinates.length > 2)
+            ? selectedBus.route_coordinates
+            : (routeResult?.route_geometry && routeResult.route_geometry.length > 2 ? routeResult.route_geometry : null);
 
-        setLivePos({
-          lon: ref.lon + dLon,
-          lat: ref.lat + dLat
-        });
+        if (roadPath) {
+          const [snappedLon, snappedLat] = advanceAlongPolyline(roadPath, ref.lon, ref.lat, distM);
+          setLivePos({ lon: snappedLon, lat: snappedLat });
+        } else {
+          // Fallback heading extrapolation
+          const headingRad = (ref.heading_deg * Math.PI) / 180;
+          const dLat = (distM * Math.cos(headingRad)) / 111320;
+          const dLon = (distM * Math.sin(headingRad)) / (111320 * Math.cos((ref.lat * Math.PI) / 180));
+          setLivePos({
+            lon: ref.lon + dLon,
+            lat: ref.lat + dLat
+          });
+        }
 
         // Accurate instantaneous speed with subtle micro-fluctuation
         const currentInstantSpeedKmh = Math.max(0, Math.round((ref.speed_ms * 3.6 + Math.sin(performance.now() / 1200) * 0.8) * 10) / 10);
@@ -2920,6 +2972,8 @@ export default function SmartBusNavigator({
                           <span className="font-extrabold">{selectedBus.identifier}</span>
                           <span className="text-zinc-400">|</span>
                           <span className="text-cyan-300 font-bold">{isBusActive ? liveSpeed : selectedBus.speed_kmh} km/h</span>
+                          <span className="text-zinc-400">|</span>
+                          <span className="text-amber-300 font-bold">👥 {selectedBus.occupancy}/{selectedBus.capacity || 45}</span>
                         </div>
                       </div>
                     ) : (
@@ -3046,6 +3100,18 @@ export default function SmartBusNavigator({
                   <div className="flex items-center justify-between text-[11px] font-mono">
                     <span className="text-zinc-400">Current Velocity:</span>
                     <span className="text-emerald-400 font-bold">{isBusActive ? liveSpeed : selectedBus.speed_kmh} km/h</span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] font-mono">
+                    <span className="text-zinc-400">Occupancy:</span>
+                    <span className={`font-bold ${
+                      (selectedBus.occupancy / (selectedBus.capacity || 45)) > 0.85
+                        ? 'text-rose-400'
+                        : (selectedBus.occupancy / (selectedBus.capacity || 45)) > 0.6
+                          ? 'text-amber-400'
+                          : 'text-emerald-400'
+                    }`}>
+                      {selectedBus.occupancy}/{selectedBus.capacity || 45} pax ({Math.round((selectedBus.occupancy / (selectedBus.capacity || 45)) * 100)}%)
+                    </span>
                   </div>
                   <div className="flex items-center justify-between text-[11px] font-mono">
                     <span className="text-zinc-400">Next Destination:</span>

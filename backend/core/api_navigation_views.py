@@ -11,7 +11,7 @@ from simulation.state.live_state import LiveStateEngine
 
 OSRM_GEOMETRY_CACHE = {}
 
-def get_road_geometry_osrm(waypoints):
+def get_road_geometry_osrm(waypoints, fallback_coords=None):
     """
     Fetches exact turn-by-turn road geometry for waypoints [[lon, lat], ...]
     using OSRM public routing server with in-memory caching and fallback.
@@ -27,7 +27,7 @@ def get_road_geometry_osrm(waypoints):
     url = f"http://router.project-osrm.org/route/v1/driving/{coords_str}?overview=full&geometries=geojson"
     
     try:
-        r = requests.get(url, timeout=4)
+        r = requests.get(url, timeout=10)
         if r.status_code == 200:
             d = r.json()
             if d.get('code') == 'Ok' and d.get('routes'):
@@ -38,7 +38,10 @@ def get_road_geometry_osrm(waypoints):
     except Exception:
         pass
     
-    # High-density fallback interpolation following road network
+    if fallback_coords and len(fallback_coords) >= 2:
+        return fallback_coords
+
+    # High-density fallback interpolation
     dense_path = []
     for i in range(len(waypoints) - 1):
         p1 = waypoints[i]
@@ -125,18 +128,22 @@ class BusListForNavigatorView(APIView):
             
             # Dynamic realistic passenger occupancy based on time-of-day and route progress
             v_hash = int(hashlib.md5(v.identifier.encode()).hexdigest(), 16) % 10000
+            now_t = time.time()
             hour_of_day = timezone.now().hour
             is_rush = 1 if hour_of_day in [8, 9, 10, 17, 18, 19] else 0
-            load_factor = 0.38 + (0.18 * is_rush) + ((v_hash % 22) / 100.0)
-            dynamic_occupancy = int(round(v.capacity * min(0.92, max(0.25, load_factor))))
+            occ_wave = math.sin((now_t + v_hash * 3.1) / 18.0) * 0.08
+            load_factor = 0.42 + (0.18 * is_rush) + ((v_hash % 22) / 100.0) + occ_wave
+            dynamic_occupancy = int(round(v.capacity * min(0.95, max(0.20, load_factor))))
             
             raw_occ = live_info.get("occupancy")
             if raw_occ is not None and raw_occ > 0:
                 occupancy = raw_occ
+            elif is_active:
+                occupancy = dynamic_occupancy
             elif v.occupancy and v.occupancy > 0:
                 occupancy = v.occupancy
             else:
-                occupancy = dynamic_occupancy if is_active else 0
+                occupancy = 0
             
             # Find Route, stops and polyline geometry
             route_name = v.route.name if v.route else "Unassigned"
@@ -151,8 +158,10 @@ class BusListForNavigatorView(APIView):
                     if route_stops[-1].id != re.edge.target.id:
                         route_stops.append(re.edge.target)
                     
-                    if re.edge.geometry and 'coordinates' in re.edge.geometry:
-                        for pt in re.edge.geometry['coordinates']:
+                    edge_geom = re.edge.geometry
+                    edge_coords = edge_geom.get('coordinates') if isinstance(edge_geom, dict) else edge_geom
+                    if isinstance(edge_coords, list) and len(edge_coords) >= 2:
+                        for pt in edge_coords:
                             if not route_geometry_coords or route_geometry_coords[-1] != pt:
                                 route_geometry_coords.append(pt)
                     else:
@@ -278,7 +287,8 @@ class BusListForNavigatorView(APIView):
                 "route_stops": [
                     {"id": s.id, "name": s.name, "lat": s.lat, "lon": s.lon}
                     for s in route_stops
-                ]
+                ],
+                "route_coordinates": route_geometry_coords
             })
             
         return Response(result)
@@ -484,7 +494,9 @@ class FindClearRouteView(APIView):
                 route_stops_sequence = [start_stop, target_stop]
 
         waypoints = [[s.lon, s.lat] for s in route_stops_sequence]
-        direct_road_geom = get_road_geometry_osrm(waypoints)
+        stitched_direct = direct_route_data.get("geometry") if direct_route_data else None
+        stitched_optimal = optimal_route_data.get("geometry") if optimal_route_data else None
+        direct_road_geom = stitched_direct if (stitched_direct and len(stitched_direct) > 2) else get_road_geometry_osrm(waypoints)
         
         # Check active roadblocks along this corridor
         corridor_hazard = None
@@ -521,7 +533,7 @@ class FindClearRouteView(APIView):
                     "delay_avoided_sec": 480
                 })
         else:
-            optimal_road_geom = direct_road_geom
+            optimal_road_geom = stitched_optimal if (stitched_optimal and len(stitched_optimal) > 2) else direct_road_geom
 
         if not optimal_route_data:
             dist_m = haversine(start_stop.lat, start_stop.lon, target_stop.lat, target_stop.lon) * 1.3
@@ -644,14 +656,26 @@ class FindClearRouteView(APIView):
     def _format_route_path(self, G, node_sequence, start_stop, target_stop):
         stops_by_id = {s.id: s for s in Stop.objects.filter(id__in=node_sequence)}
         
-        # Build node waypoints for OSRM road geometry
+        # Build node waypoints and stitch saved road-snapped edge geometries
         waypoints = []
+        stitched_coords = []
         for nid in node_sequence:
             st = stops_by_id.get(nid)
             if st:
                 waypoints.append([st.lon, st.lat])
+
+        for i in range(len(node_sequence) - 1):
+            u = node_sequence[i]
+            v = node_sequence[i + 1]
+            edge = G[u][v]['edge']
+            edge_geom = edge.geometry
+            edge_coords = edge_geom.get('coordinates') if isinstance(edge_geom, dict) else edge_geom
+            if isinstance(edge_coords, list) and len(edge_coords) > 2:
+                for pt in edge_coords:
+                    if not stitched_coords or stitched_coords[-1] != pt:
+                        stitched_coords.append(pt)
                 
-        full_geometry = get_road_geometry_osrm(waypoints)
+        full_geometry = stitched_coords if len(stitched_coords) > 2 else get_road_geometry_osrm(waypoints)
         
         segments = []
         total_dist = 0.0

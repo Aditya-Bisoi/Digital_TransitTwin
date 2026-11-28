@@ -110,8 +110,19 @@ class RecommendationEngine:
         has_incident = len(active_scenarios) > 0 or bool(scenario_id)
         active_incident = ScenarioIncidentManager.get_incident(scenario_id) if scenario_id else (active_scenarios[0] if active_scenarios else None)
 
-        target_route = active_incident.affected_route_id if active_incident and active_incident.affected_route_id else 4
-        target_bus = active_incident.affected_vehicle_id if active_incident and active_incident.affected_vehicle_id else "MO-BUS-B17"
+        target_route = 4
+        if active_incident:
+            if getattr(active_incident, "affected_route_ids", None) and len(active_incident.affected_route_ids) > 0:
+                target_route = active_incident.affected_route_ids[0]
+            elif getattr(active_incident, "affected_route_id", None):
+                target_route = active_incident.affected_route_id
+
+        target_bus = "MO-BUS-B17"
+        if active_incident:
+            if getattr(active_incident, "affected_vehicle_ids", None) and len(active_incident.affected_vehicle_ids) > 0:
+                target_bus = active_incident.affected_vehicle_ids[0]
+            elif getattr(active_incident, "affected_vehicle_id", None):
+                target_bus = active_incident.affected_vehicle_id
         incident_label = active_incident.label if active_incident else "Peak Passenger Influx"
 
         # -------------------------------------------------------------

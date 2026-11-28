@@ -142,25 +142,38 @@ export default function EmergencySOS() {
     );
   };
 
-  const handleReportSubmit = () => {
+  const handleReportSubmit = async () => {
     if (!reportType) return;
 
     const newIncident = {
-      id: `sos-${Date.now()}`,
-      type: reportType,
-      incident_type: reportType,
-      title: reportType.toUpperCase(),
-      severity: 'HIGH',
+      id: `INC-${Date.now().toString().slice(-4)}`,
+      source: 'SOS',
+      type: reportType.toUpperCase().replace(/\s+/g, '_'),
+      incident_type: reportType.toUpperCase().replace(/\s+/g, '_'),
+      title: reportType,
+      severity: 4,
+      severity_level: 'HIGH',
       severity_score: 85,
-      location_name: userLocation ? `${userLocation.lat.toFixed(4)}, ${userLocation.lon.toFixed(4)}` : 'Patia, Bhubaneswar',
+      location_name: userLocation ? `${userLocation.lat.toFixed(4)}, ${userLocation.lon.toFixed(4)}` : 'Patia Transit Corridor',
       lat: userLocation ? userLocation.lat : 20.29,
       lon: userLocation ? userLocation.lon : 85.83,
-      description: reportDescription || `Accident/Incident report: ${reportType}`,
+      description: reportDescription || `Emergency SOS distress report: ${reportType}`,
       evidence_photo: evidencePhoto,
-      timestamp: new Date().toISOString(),
+      status: 'PENDING',
+      reported_by: 'Passenger SOS',
     };
 
-    console.log('[EmergencySOS] Incident Report:', newIncident);
+    try {
+      await fetch('/api/v1/admin/incidents/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(newIncident),
+      });
+    } catch (err) {
+      console.warn('Could not post SOS incident to backend:', err);
+    }
+
+    console.log('[EmergencySOS] Incident Report posted to Admin Queue:', newIncident);
     window.dispatchEvent(new CustomEvent('sos-incident-created', { detail: newIncident }));
 
     setReportSubmitted(true);

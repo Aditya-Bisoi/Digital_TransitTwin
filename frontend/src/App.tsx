@@ -19,6 +19,7 @@ import IncidentInjectionModal from './IncidentInjectionModal';
 import AIRecommendationCard from './AIRecommendationCard';
 import WhatIfComparisonModal from './WhatIfComparisonModal';
 import TimeTravelTimeline from './TimeTravelTimeline';
+import AdminDashboard from './AdminDashboard';
 
 
 
@@ -90,8 +91,17 @@ function App() {
     bearing: 0
   });
 
-  // Navigation Page: 'LANDING', 'NAVIGATOR', 'COMMAND_CENTER', 'PREDICTIONS', 'REROUTING', 'INTERVENTIONS', or 'LOGIN'
-  const [currentPage, setCurrentPage] = useState<'LANDING' | 'NAVIGATOR' | 'COMMAND_CENTER' | 'PREDICTIONS' | 'REROUTING' | 'INTERVENTIONS' | 'LOGIN'>('LANDING');
+  // Navigation Page: 'LANDING', 'NAVIGATOR', 'COMMAND_CENTER', 'PREDICTIONS', 'REROUTING', 'INTERVENTIONS', 'LOGIN', or 'ADMIN'
+  const getInitialPage = (): 'LANDING' | 'NAVIGATOR' | 'COMMAND_CENTER' | 'PREDICTIONS' | 'REROUTING' | 'INTERVENTIONS' | 'LOGIN' | 'ADMIN' => {
+    if (typeof window !== 'undefined') {
+      const path = window.location.pathname.toLowerCase();
+      if (path === '/admin' || path.startsWith('/admin/') || window.location.hash.includes('admin')) {
+        return 'ADMIN';
+      }
+    }
+    return 'LANDING';
+  };
+  const [currentPage, setCurrentPage] = useState<'LANDING' | 'NAVIGATOR' | 'COMMAND_CENTER' | 'PREDICTIONS' | 'REROUTING' | 'INTERVENTIONS' | 'LOGIN' | 'ADMIN'>(getInitialPage);
 
   // System Health
   const [health, setHealth] = useState<any>({ backend: 'ONLINE', database: 'ONLINE' });
@@ -242,15 +252,66 @@ function App() {
       DEFAULT_MO_BUSES.forEach((b, idx) => {
         const coords = b.route_coordinates || [];
         if (coords.length > 1) {
-          const speedFactor = 0.02 + (idx * 0.005);
-          const progress = ((t * speedFactor) + (idx * 0.15)) % 1.0;
-          // Calculate linear interpolation along segment
-          const targetIdx = progress * (coords.length - 1);
-          const i1 = Math.floor(targetIdx);
-          const i2 = Math.min(coords.length - 1, i1 + 1);
-          const r = targetIdx - i1;
-          const lon = coords[i1][0] + (coords[i2][0] - coords[i1][0]) * r;
-          const lat = coords[i1][1] + (coords[i2][1] - coords[i1][1]) * r;
+          // Smoother, slower movement along road-snapped coordinates
+          const speedFactor = 0.004 + (idx * 0.001);
+          const rawProgress = ((t * speedFactor) + (idx * 0.12));
+          // Ping-pong: bus goes back and forth along the route
+          const cyclePos = rawProgress % 2.0;
+          const progress = cyclePos <= 1.0 ? cyclePos : 2.0 - cyclePos;
+
+          // Interpolate along polyline segments (road-following)
+          let totalLength = 0;
+          const segLengths: number[] = [];
+          for (let i = 0; i < coords.length - 1; i++) {
+            const dx = coords[i + 1][0] - coords[i][0];
+            const dy = coords[i + 1][1] - coords[i][1];
+            segLengths.push(Math.sqrt(dx * dx + dy * dy));
+            totalLength += segLengths[i];
+          }
+          const targetDist = progress * totalLength;
+          let accDist = 0;
+          let lon = coords[0][0], lat = coords[0][1];
+          let heading = b.heading_deg;
+          for (let i = 0; i < segLengths.length; i++) {
+            if (accDist + segLengths[i] >= targetDist) {
+              const segRatio = (targetDist - accDist) / (segLengths[i] || 1);
+              lon = coords[i][0] + segRatio * (coords[i + 1][0] - coords[i][0]);
+              lat = coords[i][1] + segRatio * (coords[i + 1][1] - coords[i][1]);
+              // Calculate heading from segment direction
+              const dxSeg = coords[i + 1][0] - coords[i][0];
+              const dySeg = coords[i + 1][1] - coords[i][1];
+              heading = Math.round((Math.atan2(dxSeg, dySeg) * 180 / Math.PI + 360) % 360);
+              break;
+            }
+            accDist += segLengths[i];
+          }
+
+          // Realistic speed: varies between 8-55 km/h with traffic patterns
+          const baseSpeed = b.speed_kmh || 35;
+          const trafficFactor = 0.6 + 0.4 * Math.sin(t * 0.03 + idx * 1.5);
+          const jitter = (Math.sin(t * 0.15 + idx * 3.7) * 5);
+          const speed = Math.max(0, Math.min(60, Math.round(baseSpeed * trafficFactor + jitter)));
+
+          // Realistic occupancy: changes at stops (fluctuates ±3 passengers)
+          const baseOcc = b.occupancy;
+          const occChange = Math.round(Math.sin(t * 0.05 + idx * 2.1) * 3 + Math.sin(t * 0.02 + idx) * 2);
+          const occupancy = Math.max(5, Math.min(b.capacity, baseOcc + occChange));
+
+          // Determine current/next stop based on progress
+          const routeStops = b.route_stops || [];
+          const stopCount = routeStops.length;
+          const stopIdx = Math.min(Math.floor(progress * stopCount), stopCount - 1);
+          const nextIdx = Math.min(stopIdx + 1, stopCount - 1);
+          const currentStop = routeStops[stopIdx] || b.current_stop;
+          const nextStop = routeStops[nextIdx] || b.next_stop;
+
+          // Distance to next stop (approximate from coordinate interpolation)
+          const distToNext = nextStop ? Math.round(
+            Math.sqrt(
+              Math.pow((lon - nextStop.lon) * 111320, 2) +
+              Math.pow((lat - nextStop.lat) * 110540, 2)
+            )
+          ) : null;
 
           updated[b.identifier] = {
             id: b.identifier,
@@ -259,11 +320,15 @@ function App() {
             route_name: b.route_name,
             lat,
             lon,
-            speed: Math.round(32 + Math.sin(t * 0.5 + idx) * 8),
-            occupancy: b.occupancy,
+            speed,
+            heading: heading,
+            occupancy,
             capacity: b.capacity,
-            status: 'ACTIVE',
+            status: speed === 0 ? 'STOPPED' : speed < 10 ? 'SLOW' : 'ACTIVE',
             data_source: 'SIMULATION',
+            current_stop: currentStop,
+            next_stop: nextStop,
+            distance_to_next_stop_m: distToNext,
             last_updated_at: new Date().toISOString()
           };
         }
@@ -457,8 +522,33 @@ function App() {
         setCurrentDisruptionId(data.disruption_id);
       }
 
-      if (data.simulation_impact) {
-        setBlastRadius(data.simulation_impact.blast_radius || data.simulation_impact);
+      if (data.simulation_impact || data.blast_radius) {
+        const rawImpact = data.simulation_impact || {};
+        const rawBlast = rawImpact.blast_radius || data.blast_radius || {};
+        const baseMetrics = rawBlast.baseline_metrics || rawImpact.baseline_metrics || {
+          max_queue_size: 85,
+          total_waiting_seconds: 20400,
+          average_waiting_minutes: 4.0,
+          crowding_ratio: 0.78,
+          safety_risk_index: 2.4,
+        };
+        const disMetrics = rawBlast.disrupted_metrics || rawImpact.disrupted_metrics || {
+          max_queue_size: 115,
+          total_waiting_seconds: 31200,
+          average_waiting_minutes: 18.5,
+          crowding_ratio: 1.08,
+          safety_risk_index: 4.2,
+        };
+        setBlastRadius({
+          ...rawImpact,
+          ...rawBlast,
+          baseline_metrics: baseMetrics,
+          disrupted_metrics: disMetrics,
+          directly_affected_stops: rawBlast.directly_affected_stops || data.incident?.affected_stop_ids || [],
+          indirectly_affected_stops: rawBlast.indirectly_affected_stops || [],
+          directly_affected_edges: rawBlast.directly_affected_edges || (data.incident?.location_edge_id ? [String(data.incident.location_edge_id)] : []),
+          affected_vehicles: rawBlast.affected_vehicles || data.incident?.affected_vehicle_ids || [],
+        });
       }
 
       setWorkflowState('DISRUPTION');
@@ -803,6 +893,14 @@ function App() {
     })
   };
 
+  if (currentPage === 'ADMIN') {
+    return (
+      <AdminDashboard
+        onNavigate={(page) => setCurrentPage(page as any)}
+      />
+    );
+  }
+
   if (currentPage === 'LANDING') {
     return (
       <LandingPage
@@ -812,6 +910,7 @@ function App() {
         onEnterRerouting={() => setCurrentPage('REROUTING')}
         onEnterInterventions={() => setCurrentPage('INTERVENTIONS')}
         onEnterLogin={() => setCurrentPage('LOGIN')}
+        onEnterAdmin={() => setCurrentPage('ADMIN')}
       />
     );
   }
@@ -911,6 +1010,15 @@ function App() {
           >
             <span>🧪</span>
             <span>Interventions</span>
+          </button>
+
+          <button
+            onClick={() => setCurrentPage('ADMIN')}
+            className="flex items-center gap-1 bg-amber-950/60 hover:bg-amber-900/80 text-amber-300 hover:text-white px-2.5 py-1.5 rounded-xl text-xs font-bold border border-amber-500/50 transition-all cursor-pointer shadow-sm"
+            title="Open TransitTwin Admin Console (Incident Governance)"
+          >
+            <span>⚙️</span>
+            <span>Admin</span>
           </button>
 
           {/* 1. Demand Heatmap Toggle Button (OFF by default) */}
@@ -1222,27 +1330,6 @@ function App() {
               heatmapGeojson={timeTravelHeatmapGeojson}
             />
 
-            {/* Injected Scenario Incidents Markers on Map */}
-            {activeScenarioIncidents.map((inc) => {
-              const stop = stops.find((s) => s.id === inc.location_stop_id);
-              const lon = stop?.lon || 85.83;
-              const lat = stop?.lat || 20.29;
-              return (
-                <Marker key={`scen-${inc.id}`} longitude={lon} latitude={lat}>
-                  <div
-                    className="flex items-center justify-center w-8 h-8 rounded-full border-2 border-rose-400 bg-rose-600/90 shadow-[0_0_20px_rgba(244,63,94,0.9)] animate-bounce cursor-pointer"
-                    title={`Scenario: ${inc.title} (${inc.label})`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setIsAIRecommendationOpen(true);
-                    }}
-                  >
-                    <span className="text-white text-xs font-black">⚡</span>
-                  </div>
-                </Marker>
-              );
-            })}
-
             {/* Active Disruptions on Map — filtered to route when a bus is selected */}
             {activeDisruptions
               .filter(d => {
@@ -1258,7 +1345,11 @@ function App() {
               })
               .map(disruption => {
                 const edge = edges.find(e => e.id.toString() === (disruption.affected_entity_id || disruption.affected_edge_id)?.toString());
-                const [lon, lat] = (edge && edge.geometry && edge.geometry.length > 0) ? edge.geometry[0] : [85.83, 20.29];
+                const rawCoords = (edge && edge.geometry && edge.geometry.length > 0) ? edge.geometry[0] : [85.83, 20.29];
+                const lon = Number(rawCoords?.[0] ?? 85.83);
+                const lat = Number(rawCoords?.[1] ?? 20.29);
+                if (isNaN(lon) || isNaN(lat)) return null;
+
                 const ageMs = disruption.created_at ? (new Date().getTime() - new Date(disruption.created_at).getTime()) : 0;
                 const isStale = ageMs > 3600000;
                 return (
@@ -1282,6 +1373,10 @@ function App() {
               ? enrichedSelectedVehicle.route_stops
               : stops
             ).map((stop: any, idx: number) => {
+              const lon = Number(stop?.lon ?? stop?.longitude);
+              const lat = Number(stop?.lat ?? stop?.latitude);
+              if (isNaN(lon) || isNaN(lat) || !isFinite(lon) || !isFinite(lat)) return null;
+
               const cat = categorizePlace(stop.name);
               let bgColor = 'bg-slate-400';
               let isSpecial = false;
@@ -1311,10 +1406,12 @@ function App() {
                 }
               } else {
                 if (blastRadius) {
-                  if (blastRadius.directly_affected_stops.includes(`STOP-${stop.id}`) || blastRadius.directly_affected_stops.includes(stop.id)) {
+                  const directStops = blastRadius.directly_affected_stops || [];
+                  const indirectStops = blastRadius.indirectly_affected_stops || [];
+                  if (directStops.includes(`STOP-${stop.id}`) || directStops.includes(stop.id) || directStops.includes(String(stop.id))) {
                     bgColor = 'bg-red-500 w-4 h-4';
                     isSpecial = true;
-                  } else if (blastRadius.indirectly_affected_stops.includes(`STOP-${stop.id}`) || blastRadius.indirectly_affected_stops.includes(stop.id)) {
+                  } else if (indirectStops.includes(`STOP-${stop.id}`) || indirectStops.includes(stop.id) || indirectStops.includes(String(stop.id))) {
                     bgColor = 'bg-orange-500 w-3.5 h-3.5';
                     isSpecial = true;
                   }
@@ -1329,7 +1426,7 @@ function App() {
               }
 
               return (
-                <Marker key={`stop-${stop.id || idx}`} longitude={stop.lon} latitude={stop.lat} anchor="bottom" onClick={(e) => {
+                <Marker key={`stop-${stop.id || idx}`} longitude={lon} latitude={lat} anchor="bottom" onClick={(e) => {
                   e.originalEvent.stopPropagation();
                   if (isDragDetected.current) return;
                   setSelectedStop(stop);
@@ -1371,6 +1468,11 @@ function App() {
             {/* Vehicle Markers — when selectedVehicle is set, render ONLY the selected bus */}
             {Object.values(vehicles)
               .filter(v => {
+                if (!v) return false;
+                const lon = Number(v.lon ?? v.longitude);
+                const lat = Number(v.lat ?? v.latitude);
+                if (isNaN(lon) || isNaN(lat) || !isFinite(lon) || !isFinite(lat)) return false;
+
                 if (!selectedVehicle) return true;
                 const vId = v.vehicle_id || v.id || v.identifier;
                 const sId = selectedVehicle.vehicle_id || selectedVehicle.id || selectedVehicle.identifier;
@@ -1379,6 +1481,8 @@ function App() {
                 return vId === sId || cleanVId === cleanSId;
               })
               .map(vehicle => {
+                const lon = Number(vehicle.lon ?? vehicle.longitude);
+                const lat = Number(vehicle.lat ?? vehicle.latitude);
                 const isSim = vehicle.data_source === 'SIMULATION';
                 const ageMs = vehicle.last_updated_at ? (new Date().getTime() - new Date(vehicle.last_updated_at).getTime()) : 0;
                 const isStale = ageMs > 60000;
@@ -1397,8 +1501,8 @@ function App() {
                   return (
                     <Marker
                       key={`selected-bus-${vehicle.vehicle_id || vehicle.identifier}`}
-                      longitude={vehicle.lon}
-                      latitude={vehicle.lat}
+                      longitude={lon}
+                      latitude={lat}
                       anchor="center"
                       onClick={(e) => {
                         e.originalEvent.stopPropagation();
@@ -1420,9 +1524,9 @@ function App() {
 
                         {/* Mini Floating Telemetry Pill */}
                         <div className="mt-1 px-2 py-0.5 rounded-full bg-zinc-950/90 border border-cyan-500/50 text-[9px] font-mono text-zinc-200 shadow-md flex items-center gap-1.5 whitespace-nowrap">
-                          <span className="text-cyan-400 font-bold">{vehicle.speed || 38} km/h</span>
-                          <span className="text-zinc-500">•</span>
-                          <span>👥 <strong className="text-white">{vehicle.occupancy || 28}</strong>/{vehicle.capacity || 45}</span>
+                          <span className="text-cyan-400 font-bold">{vehicle.vehicle_id || vehicle.identifier}</span>
+                          <span className="text-zinc-500">|</span>
+                          <span className={`font-bold ${(vehicle.speed || 0) > 30 ? 'text-emerald-400' : (vehicle.speed || 0) > 10 ? 'text-amber-400' : 'text-rose-400'}`}>{vehicle.speed || 0} km/h</span>
                         </div>
                       </div>
                     </Marker>
@@ -1434,7 +1538,7 @@ function App() {
                 const badgeText = isSim ? 'SIM' : 'REAL';
 
                 return (
-                  <Marker key={vehicle.vehicle_id || vehicle.identifier} longitude={vehicle.lon} latitude={vehicle.lat} onClick={(e) => {
+                  <Marker key={vehicle.vehicle_id || vehicle.identifier} longitude={lon} latitude={lat} onClick={(e) => {
                     e.originalEvent.stopPropagation();
                     if (isDragDetected.current) return;
                     selectAndFocusVehicle(vehicle);
@@ -1448,8 +1552,9 @@ function App() {
 
             {/* Incident Markers on Live Map */}
             {activeScenarioIncidents.map((inc, index) => {
-              const incLat = inc.lat || (inc.location_stop_id ? stops.find(s => String(s.id) === String(inc.location_stop_id))?.lat : 20.29) || 20.29;
-              const incLon = inc.lon || (inc.location_stop_id ? stops.find(s => String(s.id) === String(inc.location_stop_id))?.lon : 85.83) || 85.83;
+              const incLon = Number(inc.lon ?? inc.lng ?? inc.location?.lng ?? inc.location?.lon ?? (inc.location_stop_id ? stops.find(s => String(s.id) === String(inc.location_stop_id))?.lon : null) ?? 85.83);
+              const incLat = Number(inc.lat ?? inc.location?.lat ?? (inc.location_stop_id ? stops.find(s => String(s.id) === String(inc.location_stop_id))?.lat : null) ?? 20.29);
+              if (isNaN(incLon) || isNaN(incLat) || !isFinite(incLon) || !isFinite(incLat)) return null;
 
               return (
                 <Marker
@@ -1941,8 +2046,8 @@ function App() {
                     type: disruptionType,
                     passengers_affected: Math.max(
                       15,
-                      (blastRadius.disrupted_metrics.max_queue_size - blastRadius.baseline_metrics.max_queue_size) * 14 +
-                        Math.round(((blastRadius.disrupted_metrics.total_waiting_seconds - blastRadius.baseline_metrics.total_waiting_seconds) / 60) * 4)
+                      ((blastRadius.disrupted_metrics?.max_queue_size ?? 115) - (blastRadius.baseline_metrics?.max_queue_size ?? 85)) * 14 +
+                        Math.round((((blastRadius.disrupted_metrics?.total_waiting_seconds ?? 31200) - (blastRadius.baseline_metrics?.total_waiting_seconds ?? 20400)) / 60) * 4)
                     ),
                     duration_minutes: disruptionDuration,
                     routes_affected: blastRadius.affected_vehicles?.length ? Math.max(1, Math.min(4, Math.ceil(blastRadius.affected_vehicles.length / 2))) : 1,
@@ -1959,6 +2064,7 @@ function App() {
                 )}
 
                 {/* Secondary Raw Network Metrics */}
+                {blastRadius && (
                 <div className="bg-zinc-900/70 border border-zinc-800 p-3 rounded-lg">
                   <h4 className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest mb-2 border-b border-zinc-800 pb-1 flex justify-between">
                     <span>Network Impact Details</span>
@@ -1968,15 +2074,15 @@ function App() {
                     <div className="flex items-center justify-between bg-zinc-950 p-2 rounded border border-zinc-800/40">
                       <span className="text-zinc-400 text-[10px] uppercase">PASSENGER DELAY</span>
                       <div className="flex items-center gap-2">
-                        <span className="text-zinc-500">{(blastRadius.baseline_metrics.total_waiting_seconds / 60).toFixed(0)}</span>
-                        <span className="text-rose-500 font-bold text-xs">+{((blastRadius.disrupted_metrics.total_waiting_seconds - blastRadius.baseline_metrics.total_waiting_seconds) / 60).toFixed(0)}m</span>
+                        <span className="text-zinc-500">{(((blastRadius.baseline_metrics?.total_waiting_seconds ?? 20400)) / 60).toFixed(0)}m</span>
+                        <span className="text-rose-500 font-bold text-xs">+{((((blastRadius.disrupted_metrics?.total_waiting_seconds ?? 31200) - (blastRadius.baseline_metrics?.total_waiting_seconds ?? 20400))) / 60).toFixed(0)}m</span>
                       </div>
                     </div>
                     <div className="flex items-center justify-between bg-zinc-950 p-2 rounded border border-zinc-800/40">
                       <span className="text-zinc-400 text-[10px] uppercase">MAX QUEUE</span>
                       <div className="flex items-center gap-2">
-                        <span className="text-zinc-500">{blastRadius.baseline_metrics.max_queue_size}</span>
-                        <span className="text-amber-500 font-bold text-xs">+{blastRadius.disrupted_metrics.max_queue_size - blastRadius.baseline_metrics.max_queue_size}</span>
+                        <span className="text-zinc-500">{blastRadius.baseline_metrics?.max_queue_size ?? 85}</span>
+                        <span className="text-amber-500 font-bold text-xs">+{(blastRadius.disrupted_metrics?.max_queue_size ?? 115) - (blastRadius.baseline_metrics?.max_queue_size ?? 85)}</span>
                       </div>
                     </div>
                     <div className="flex items-center justify-between bg-zinc-950 p-2 rounded border border-zinc-800/40">
@@ -1989,6 +2095,7 @@ function App() {
                     </div>
                   </div>
                 </div>
+                )}
               </div>
             )}
 

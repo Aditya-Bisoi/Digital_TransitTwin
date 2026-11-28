@@ -389,13 +389,41 @@ class ScenarioIncidentManager:
             "blocked_edges": [incident.location_edge_id] if incident.road_closed and incident.location_edge_id else [],
         }
 
+        baseline_metrics = {
+            "max_queue_size": base_queue,
+            "total_waiting_seconds": base_delay_sec,
+            "average_waiting_minutes": 4.0,
+            "crowding_ratio": 0.78,
+            "safety_risk_index": 2.4,
+        }
+        disrupted_metrics = {
+            "max_queue_size": disrupted_queue,
+            "total_waiting_seconds": disrupted_delay_sec,
+            "average_waiting_minutes": round(delay_minutes, 1),
+            "crowding_ratio": round(crowd_pct, 2),
+            "safety_risk_index": round(min(10.0, 2.4 * queue_factor), 1),
+        }
+
         blast_radius = {
-            "directly_affected_stops": incident.affected_stop_ids,
-            "indirectly_affected_stops": [s + 1 for s in incident.affected_stop_ids if s is not None],
+            "directly_affected_stops": [str(s) for s in incident.affected_stop_ids if s is not None],
+            "indirectly_affected_stops": [str(s + 1) for s in incident.affected_stop_ids if s is not None],
+            "directly_affected_edges": [str(incident.location_edge_id)] if incident.location_edge_id else [],
             "affected_routes": incident.affected_route_ids,
             "affected_vehicles": incident.affected_vehicle_ids,
+            "affected_passengers": pax_impact,
             "demand_surge_factor": incident.demand_multiplier,
             "road_blocked": incident.road_closed,
+            "propagation_depth": 2,
+            "accessibility_impact": incident.accessibility_impact,
+            "delta_passenger_waiting_minutes": round((disrupted_delay_sec - base_delay_sec) / 60, 1),
+            "delta_max_queue": disrupted_queue - base_queue,
+            "delta_max_crowding": round(crowd_pct - 0.78, 2),
+            "baseline_metrics": baseline_metrics,
+            "disrupted_metrics": disrupted_metrics,
+            "causal_graph": [
+                {"depth": 1, "entity": incident.location_name, "reason": f"Initial {incident.title} incident"},
+                {"depth": 2, "entity": f"Routes {', '.join(str(r) for r in incident.affected_route_ids)}", "reason": "Cascade delay propagation & passenger queue accumulation"},
+            ],
         }
 
         return {
@@ -405,20 +433,8 @@ class ScenarioIncidentManager:
             "incident": incident.to_dict(),
             "impact": impact_summary,
             "blast_radius": blast_radius,
-            "baseline_metrics": {
-                "max_queue_size": base_queue,
-                "total_waiting_seconds": base_delay_sec,
-                "average_waiting_minutes": 4.0,
-                "crowding_ratio": 0.78,
-                "safety_risk_index": 2.4,
-            },
-            "disrupted_metrics": {
-                "max_queue_size": disrupted_queue,
-                "total_waiting_seconds": disrupted_delay_sec,
-                "average_waiting_minutes": round(delay_minutes, 1),
-                "crowding_ratio": round(crowd_pct, 2),
-                "safety_risk_index": round(min(10.0, 2.4 * queue_factor), 1),
-            },
+            "baseline_metrics": baseline_metrics,
+            "disrupted_metrics": disrupted_metrics,
             "recommendation_available": True,
             "is_found": True,
             "data_source": "SCENARIO_SIMULATION",
