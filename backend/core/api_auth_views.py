@@ -17,8 +17,12 @@ SECRET_KEY = settings.SECRET_KEY
 ALLOWED_USER_ROLES = {'OPERATOR', 'PASSENGER', 'PLANNER'}
 
 
-def get_requested_role(request):
-    role = str(request.data.get('role', 'OPERATOR')).strip().upper()
+def get_requested_role(request, default_role="PASSENGER"):
+    # User-selected roles are for the explicitly enabled hackathon demo only.
+    # Outside demo mode, public signup/login cannot self-assign elevated roles.
+    if not settings.DEMO_AUTH_ENABLED:
+        return default_role
+    role = str(request.data.get("role", "OPERATOR")).strip().upper()
     return role if role in ALLOWED_USER_ROLES else None
 
 def generate_user_token(user_id, email, role):
@@ -213,6 +217,9 @@ class EmailLoginView(APIView):
 
         if not user or not user.check_password(password):
             return Response({"error": "Invalid email or password."}, status=status.HTTP_401_UNAUTHORIZED)
+
+        if not settings.DEMO_AUTH_ENABLED:
+            role = "OPERATOR" if user.is_staff else "PASSENGER"
 
         avatar = f"https://api.dicebear.com/7.x/bottts/svg?seed={user.username}"
         token = generate_user_token(user.id, user.email, role)

@@ -31,6 +31,25 @@ class TestAuthenticationAPI:
         }, format="json")
         assert response.status_code == 503
 
+    @override_settings(DEMO_AUTH_ENABLED=False)
+    def test_non_demo_signup_cannot_assign_operator(self):
+        signup = self.client.post("/api/v1/auth/signup/", {
+            "email": "new.user@example.com",
+            "name": "New User",
+            "password": "securepassword123",
+            "role": "OPERATOR"
+        }, format="json")
+        assert signup.status_code == 201
+        assert signup.json()["user"]["role"] == "PASSENGER"
+
+        login = self.client.post("/api/v1/auth/login/", {
+            "email": "new.user@example.com",
+            "password": "securepassword123",
+            "role": "OPERATOR"
+        }, format="json")
+        assert login.status_code == 200
+        assert login.json()["user"]["role"] == "PASSENGER"
+
     def test_email_signup_and_login_flow(self):
         # 1. Sign up
         signup_res = self.client.post("/api/v1/auth/signup/", {
