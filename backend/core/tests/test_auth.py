@@ -1,6 +1,7 @@
 import pytest
 from rest_framework.test import APIClient
 from django.contrib.auth.models import User
+from django.test import override_settings
 
 
 @pytest.mark.django_db
@@ -8,6 +9,7 @@ class TestAuthenticationAPI:
     def setup_method(self):
         self.client = APIClient()
 
+    @override_settings(DEMO_AUTH_ENABLED=True)
     def test_google_auth_demo_success(self):
         response = self.client.post("/api/v1/auth/google/", {
             "email": "aditya.bisoi@gmail.com",
@@ -20,6 +22,14 @@ class TestAuthenticationAPI:
         assert data["user"]["email"] == "aditya.bisoi@gmail.com"
         assert data["user"]["role"] == "OPERATOR"
         assert User.objects.filter(email="aditya.bisoi@gmail.com").exists()
+
+    @override_settings(DEMO_AUTH_ENABLED=False)
+    def test_google_auth_demo_disabled(self):
+        response = self.client.post("/api/v1/auth/google/", {
+            "email": "someone@example.com",
+            "role": "OPERATOR"
+        }, format="json")
+        assert response.status_code == 503
 
     def test_email_signup_and_login_flow(self):
         # 1. Sign up

@@ -12,7 +12,14 @@ from django.utils import timezone
 
 
 # Simple JWT-like token generator for stateless auth without heavy external deps
-SECRET_KEY = getattr(settings, 'SECRET_KEY', 'transittwin-super-secret-key-2026')
+SECRET_KEY = settings.SECRET_KEY
+
+ALLOWED_USER_ROLES = {'OPERATOR', 'PASSENGER', 'PLANNER'}
+
+
+def get_requested_role(request):
+    role = str(request.data.get('role', 'OPERATOR')).strip().upper()
+    return role if role in ALLOWED_USER_ROLES else None
 
 def generate_user_token(user_id, email, role):
     """Generate a lightweight signature-verified token."""
@@ -56,11 +63,20 @@ class GoogleAuthView(APIView):
     2. Simulated / Demo 1-Click Google profiles for fast hackathon jury review
     """
     def post(self, request):
+        if not settings.DEMO_AUTH_ENABLED:
+            return Response(
+                {"error": "Demo Google authentication is disabled. Configure verified Google OAuth before enabling this endpoint."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        role = get_requested_role(request)
+        if role is None:
+            return Response({"error": "Role must be OPERATOR, PASSENGER, or PLANNER."}, status=status.HTTP_400_BAD_REQUEST)
+
         credential = request.data.get("credential")
         email = request.data.get("email")
         name = request.data.get("name")
         avatar = request.data.get("avatar")
-        role = request.data.get("role", "OPERATOR") # OPERATOR, PASSENGER, PLANNER
 
         # 1. If Google JWT credential provided, attempt decode
         if credential and not email:
@@ -129,7 +145,9 @@ class EmailSignupView(APIView):
         email = request.data.get("email", "").lower().strip()
         password = request.data.get("password")
         name = request.data.get("name", "").strip()
-        role = request.data.get("role", "OPERATOR")
+        role = get_requested_role(request)
+        if role is None:
+            return Response({"error": "Role must be OPERATOR, PASSENGER, or PLANNER."}, status=status.HTTP_400_BAD_REQUEST)
 
         if not email or "@" not in email:
             return Response({"error": "A valid email address is required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -181,7 +199,9 @@ class EmailLoginView(APIView):
     def post(self, request):
         email = request.data.get("email", "").lower().strip()
         password = request.data.get("password")
-        role = request.data.get("role", "OPERATOR")
+        role = get_requested_role(request)
+        if role is None:
+            return Response({"error": "Role must be OPERATOR, PASSENGER, or PLANNER."}, status=status.HTTP_400_BAD_REQUEST)
 
         if not email or not password:
             return Response({"error": "Email and password are required."}, status=status.HTTP_400_BAD_REQUEST)

@@ -1,32 +1,26 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
-echo "=== 1. Building React Frontend (if npm available) ==="
-if command -v npm &> /dev/null; then
-    echo "npm detected. Building frontend..."
-    cd frontend
-    npm install
-    npm run build
-    cd ..
-else
-    echo "npm not found in Python container. Using pre-built frontend distribution."
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT_DIR"
+
+echo "=== Building React frontend ==="
+if ! command -v npm >/dev/null 2>&1; then
+  echo "ERROR: npm is required to build the frontend. Install Node.js in the build environment." >&2
+  exit 1
 fi
+(
+  cd frontend
+  npm ci
+  npm run build
+)
 
-echo "=== 2. Installing Backend Python Dependencies ==="
-cd backend
+echo "=== Installing backend dependencies ==="
 python -m pip install --upgrade pip
-pip install -r requirements.txt
+python -m pip install -r backend/requirements.txt
 
-echo "=== 3. Database Migrations ==="
-python manage.py migrate --noinput
-
-echo "=== 4. Collecting Static Files ==="
+echo "=== Collecting static files ==="
+cd backend
 python manage.py collectstatic --noinput
 
-echo "=== 5. Setting up Database Cache Table ==="
-python manage.py createcachetable || true
-
-echo "=== 6. Seeding Bhubaneswar Transit Network ==="
-python manage.py seed_real_bhubaneswar --fallback-only --skip-osrm || true
-
-echo "=== Build Completed Successfully! ==="
+echo "Build completed. Run database migrations as a deployment/release step, not during image build."

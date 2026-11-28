@@ -98,3 +98,34 @@ TransitTwin is a modular monolith. A Django (Python) backend utilizes PostGIS fo
 - **CRUT Blocker**: CRUT B2B live telemetry integration is structurally prepared but currently offline due to a lack of official credentials and API documentation.
 - **Overpass Dependency**: Initializing the demo network depends on the public Overpass API, which heavily rate-limits traffic (406 errors).
 - **Single-Machine Cache**: The `LiveStateEngine` uses `FileBasedCache` suitable for a laptop demo. A true distributed deployment requires a dedicated Redis cluster.
+
+## Deployment notes
+
+The build script is intentionally limited to building assets and collecting static files. Run database migrations as a deployment/release step after the database is available:
+
+```bash
+cd backend
+python manage.py migrate --noinput
+```
+
+Start the ASGI application with the platform-provided port, for example:
+
+```bash
+cd backend
+daphne -b 0.0.0.0 -p "$PORT" config.asgi:application
+```
+
+Seed demo transit data only when explicitly preparing a demo database. Do not run data seeding as an unconditional build step:
+
+```bash
+cd backend
+python manage.py seed_demo_network
+```
+
+For hosted deployments, set `DJANGO_DEBUG=False`, provide a unique `DJANGO_SECRET_KEY`, configure `DJANGO_ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`, and supply `DATABASE_URL` (or the `POSTGRES_*` connection settings) and `REDIS_URL`. PostgreSQL and Redis are selected from the configured environment; SQLite and in-memory channel/cache backends are development/test fallbacks only.
+
+## Model readiness and authentication limitations
+
+The checked-in surge model is **experimental**, not a validated operational passenger-demand model. Its committed metadata records a test R² of 0.0181 on NYC MTA subway ridership data. The feature configuration also states that event size, traffic congestion, and scheduled bus headway were not present in the training data. Retrain and evaluate against representative Bhubaneswar/CRUT data before using predictions for operational decisions.
+
+The current Google authentication endpoint decodes the submitted credential payload but does not verify its signature, issuer, audience, or expiry with Google's verification keys. Treat this flow as demo-only until full Google token verification is implemented. Do not expose it as production authentication.
